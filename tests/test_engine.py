@@ -177,3 +177,26 @@ def test_llm_secret_redaction_and_fallback_payload_application():
     assert enriched.retry_safe is True
     assert enriched.rule_id == "llm_fallback_openai"
     assert enriched.metadata["llm_enriched"] is True
+
+
+def test_python_jupyter_nameerror_and_js_java_runtime_exceptions():
+    nb_log = """---------------------------------------------------------------------------
+NameError                                 Traceback (most recent call last)
+Cell In[13], line 8
+      7 print(response.json)
+----> 8 print(resp)
+
+NameError: name 'resp' is not defined"""
+    rep = analyze_log(nb_log, job_name="notebook")
+    assert rep.category == FailureCategory.CODE_DEFECT
+    assert rep.subcategory == "python_runtime_exception"
+    assert rep.retry_safe is False
+    assert rep.confidence >= 0.90
+
+    js_rep = analyze_log("ReferenceError: myVar is not defined\n    at app.js:12:5")
+    assert js_rep.category == FailureCategory.CODE_DEFECT
+    assert js_rep.retry_safe is False
+
+    java_rep = analyze_log("Exception in thread \"main\" java.lang.NullPointerException: Cannot invoke")
+    assert java_rep.category == FailureCategory.CODE_DEFECT
+    assert java_rep.retry_safe is False

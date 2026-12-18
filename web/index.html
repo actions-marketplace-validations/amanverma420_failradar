@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=13" />
   <script>
     (function(){
       var t = localStorage.getItem("failradar_theme");
@@ -166,8 +166,8 @@ $ failradar analyze build.log --strict-exit</div>
             <h3>Diagnosis</h3>
             <span id="sandbox-fp-badge" class="mono muted tiny">Waiting for input</span>
           </div>
-          <div id="sandbox-result-body" class="empty-state">
-            Paste your CI build log on the left and click <strong>Run triage</strong>.
+          <div id="sandbox-result-body">
+            <div class="empty-state">Paste your CI build log on the left and click <strong>Run triage</strong>.</div>
           </div>
         </div>
       </div>
@@ -581,7 +581,9 @@ $ failradar analyze build.log --strict-exit</div>
           </div>
           <div class="card">
             <div class="card-header"><h3>Triage Output &amp; PR Bot Markdown</h3></div>
-            <div id="ingest-result" class="empty-state">Submit a log on the left to persist and triage it with your organization's historical data.</div>
+            <div id="ingest-result">
+              <div class="empty-state">Submit a log on the left to persist and triage it with your organization's historical data.</div>
+            </div>
           </div>
         </div>
       </section>
@@ -871,6 +873,6 @@ $ failradar analyze build.log --strict-exit</div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

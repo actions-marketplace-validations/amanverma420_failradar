@@ -495,7 +495,7 @@ code, .mono { font-family: var(--mono); }
 .empty-state { color: var(--muted); padding: 28px 12px; text-align: center; font-size: 0.88rem; }
 
 /* Diagnosis Result Block */
-.diag-box { display: flex; flex-direction: column; gap: 13px; }
+.diag-box { display: flex; flex-direction: column; gap: 13px; text-align: left; }
 .diag-top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .diag-root { font-size: 1.02rem; font-weight: 600; color: var(--ink); }
 .diag-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
