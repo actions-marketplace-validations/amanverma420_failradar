@@ -327,7 +327,7 @@ function setAuthMode(mode) {
   document.getElementById("auth-register-fields").classList.toggle("hidden", mode === "login");
   document.getElementById("auth-password-hint")?.classList.toggle("hidden", mode === "login");
   const pwInput = document.getElementById("auth-password");
-  if (pwInput) pwInput.minLength = mode === "register" ? 10 : 1;
+  if (pwInput) pwInput.minLength = mode === "register" ? 8 : 1;
   const errBox = document.getElementById("auth-error");
   if (errBox) {
     errBox.textContent = "";
@@ -355,8 +355,8 @@ async function submitAuth(e) {
       const org_name = document.getElementById("auth-org").value.trim();
       if (!full_name || full_name.length < 2) throw new Error("Enter your full name (at least 2 characters).");
       if (!org_name || org_name.length < 2) throw new Error("Enter an organization name (at least 2 characters).");
-      if (password.length < 10 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-        throw new Error("Password must be at least 10 characters and include at least 1 letter and 1 number.");
+      if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+        throw new Error("Password must be at least 8 characters and include at least 1 letter and 1 number.");
       }
       data = await api("/api/v1/auth/register", {
         method: "POST",

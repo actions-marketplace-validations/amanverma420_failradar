@@ -4,10 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FailRadar — Read why CI failed, not 5,000 lines of logs</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23115e4b' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 12L18 6'/%3E%3Ccircle cx='12' cy='12' r='2.5' fill='%23115e4b'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <div id="toast-container"></div>
@@ -733,7 +734,7 @@ L5  Process completed with exit code 1.</div>
         <div class="field">
           <label>Password</label>
           <input id="auth-password" class="input" type="password" required minlength="6" placeholder="••••••••••" />
-          <span id="auth-password-hint" class="tiny muted hidden">Minimum 10 characters, including at least 1 letter and 1 number.</span>
+          <span id="auth-password-hint" class="tiny muted hidden">Minimum 8 characters, including at least 1 letter and 1 number.</span>
         </div>
         <div id="auth-error" class="tiny hidden" style="color:var(--terracotta);background:var(--terracotta-soft);border:1px solid #f4c7c3;padding:8px 10px;border-radius:4px;"></div>
         <button type="submit" id="auth-submit-btn" class="btn btn-primary btn-full">Sign In</button>
@@ -756,6 +757,6 @@ L5  Process completed with exit code 1.</div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

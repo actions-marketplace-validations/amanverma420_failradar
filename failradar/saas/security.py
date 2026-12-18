@@ -62,8 +62,8 @@ def redact_log_secrets(text: str) -> str:
 
 
 def validate_password_strength(password: str) -> tuple[bool, str]:
-    if len(password) < 10:
-        return False, "Password must be at least 10 characters long."
+    if len(password) < 8:
+        return False, "Password must be at least 8 characters long."
     if len(password) > 128:
         return False, "Password must be at most 128 characters long."
     if not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):

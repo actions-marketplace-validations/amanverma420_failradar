@@ -37,7 +37,7 @@ router = APIRouter(prefix="/api/v1", tags=["Auth & Plans"])
 
 class RegisterRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=255)
-    password: str = Field(..., min_length=10, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
     full_name: str = Field(..., min_length=2, max_length=120)
     org_name: str = Field(..., min_length=2, max_length=120)
 
@@ -53,7 +53,7 @@ class OAuthExchangeRequest(BaseModel):
 
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., max_length=128)
-    new_password: str = Field(..., min_length=10, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 
 def _slugify(name: str) -> str:
