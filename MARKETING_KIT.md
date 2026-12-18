@@ -1,6 +1,6 @@
 # FailRadar Launch & Customer Acquisition Marketing Kit
 
-Ready-to-paste copy for Hacker News, Reddit, Product Hunt, LinkedIn, cold startup outreach, and Day-14 paid conversion emails. Replace `https://your-domain.com` and `https://github.com/your-org/failradar` once live.
+Ready-to-paste copy for Hacker News, Reddit, Product Hunt, LinkedIn, cold startup outreach, and Day-14 paid conversion emails — pre-filled with your live SaaS and GitHub links.
 
 ---
 
@@ -22,8 +22,8 @@ Instead of throwing every log at an expensive LLM, FailRadar starts with a fast,
 
 On top of the free CLI (`pip install failradar`) and GitHub Action, there's a self-hostable / hosted multi-tenant control plane for cross-repo failure clustering, flaky-test quarantine tickets, custom org regex rules, and executive ROI tracking.
 
-Live no-signup sandbox (paste any broken CI log): https://your-domain.com
-GitHub: https://github.com/your-org/failradar
+Live no-signup sandbox (paste any broken CI log): https://failradar-saas.onrender.com
+GitHub: https://github.com/amanverma420/failradar
 
 Would love feedback from anyone fighting noisy CI pipelines — especially what failure modes your teams hit most!
 
@@ -43,8 +43,8 @@ I built **FailRadar** (Apache-2.0 core + CLI + GitHub Action) to sit between CI 
 - Tells you `SAFE TO RETRY` vs `FIX REQUIRED`, likely owner team, extracted evidence lines, and next steps directly in a PR comment.
 - Optional LLM fallback ONLY for unclassified logs (redacts tokens/keys first).
 
-You can test it on your own CI log in the browser with no signup here: https://your-domain.com
-Repo: https://github.com/your-org/failradar
+You can test it on your own CI log in the browser with no signup here: https://failradar-saas.onrender.com
+Repo: https://github.com/amanverma420/failradar
 
 Happy to add rules for any weird CI failures your team runs into—drop an anonymized snippet in the comments!
 
@@ -75,8 +75,8 @@ So I built **FailRadar** — an open-core CI/CD failure intelligence layer that 
 In under 50ms, it fingerprints the log, classifies the root cause, tells the developer whether retrying is safe, posts the triage right on the PR, and tracks how many engineering hours your org gets back every month.
 
 - Free & open-source CLI + GitHub Action (`pip install failradar`)
-- Live no-signup log analyzer: https://your-domain.com
-- GitHub: https://github.com/your-org/failradar
+- Live no-signup log analyzer: https://failradar-saas.onrender.com
+- GitHub: https://github.com/amanverma420/failradar
 
 If your team deals with noisy CI or flaky tests, drop a comment or DM me — happy to set up a free 2-week pilot on your noisiest repo.
 

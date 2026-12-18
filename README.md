@@ -1,5 +1,9 @@
 # FailRadar — Universal CI/CD Failure Intelligence & Auto-Triage
 
+**Live SaaS & No-Signup Sandbox:** https://failradar-saas.onrender.com  
+**Interactive API Docs:** https://failradar-saas.onrender.com/docs  
+**GitHub Repository:** https://github.com/amanverma420/failradar
+
 **FailRadar** is an open-core developer infrastructure product and multi-tenant SaaS control plane that sits between CI/CD pipelines (**GitHub Actions, GitLab CI, Jenkins**) and engineering teams.
 
 Instead of forcing developers to dig through thousands of raw log lines after every red build, FailRadar deterministically:
