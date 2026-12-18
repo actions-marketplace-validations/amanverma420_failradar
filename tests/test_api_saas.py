@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -20,6 +21,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("FAILRADAR_AUTO_SEED_DEMO", "false")
     monkeypatch.setenv("FAILRADAR_STRIPE_SECRET_KEY", "")
     monkeypatch.setenv("FAILRADAR_STRIPE_WEBHOOK_SECRET", "whsec_test_stripe")
+    monkeypatch.setenv("FAILRADAR_RAZORPAY_WEBHOOK_SECRET", "rzp_test_secret")
+    monkeypatch.setenv("FAILRADAR_LEMONSQUEEZY_WEBHOOK_SECRET", "ls_test_secret")
+    monkeypatch.setenv("FAILRADAR_DODO_WEBHOOK_SECRET", "whsec_" + base64.b64encode(b"dodo_secret_bytes_32").decode())
 
     from failradar.config import get_settings
 
@@ -301,3 +305,120 @@ def test_v11_custom_rules_github_app_manifest_quarantine_and_digest(client: Test
     d = client.post("/api/v1/analytics/roi-report/send", headers=headers, json={"days": 7})
     assert d.status_code == 200
     assert d.json()["targets_attempted"] == 0
+
+
+def test_razorpay_lemonsqueezy_and_dodo_webhooks(client: TestClient):
+    org = _register_org(client, "billing@global.dev", "Global SaaS Co")
+    org_id = org["organization"]["id"]
+    headers = {"Authorization": f"Bearer {org['access_token']}"}
+
+    # 1. Razorpay webhook: invalid signature rejected, valid upgrades to pro
+    rzp_payload = json.dumps(
+        {
+            "event": "subscription.activated",
+            "payload": {
+                "subscription": {
+                    "entity": {
+                        "id": "sub_rzp_001",
+                        "customer_id": "cust_rzp_001",
+                        "notes": {"org_id": org_id, "target_tier": "pro"},
+                    }
+                }
+            },
+        }
+    ).encode("utf-8")
+    assert (
+        client.post(
+            "/api/v1/webhooks/razorpay",
+            content=rzp_payload,
+            headers={"X-Razorpay-Signature": "bad", "Content-Type": "application/json"},
+        ).status_code
+        == 400
+    )
+    rzp_sig = hmac.new(b"rzp_test_secret", rzp_payload, hashlib.sha256).hexdigest()
+    assert (
+        client.post(
+            "/api/v1/webhooks/razorpay",
+            content=rzp_payload,
+            headers={"X-Razorpay-Signature": rzp_sig, "Content-Type": "application/json"},
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/v1/auth/me", headers=headers).json()["organization"]["plan_tier"] == "pro"
+
+    # 2. Lemon Squeezy webhook: upgrades to team
+    ls_payload = json.dumps(
+        {
+            "meta": {
+                "event_name": "subscription_created",
+                "custom_data": {"org_id": org_id, "target_tier": "team"},
+            },
+            "data": {"id": "sub_ls_002", "attributes": {"status": "active", "customer_id": 7711}},
+        }
+    ).encode("utf-8")
+    ls_sig = hmac.new(b"ls_test_secret", ls_payload, hashlib.sha256).hexdigest()
+    assert (
+        client.post(
+            "/api/v1/webhooks/lemonsqueezy",
+            content=ls_payload,
+            headers={"X-Signature": ls_sig, "Content-Type": "application/json"},
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/v1/auth/me", headers=headers).json()["organization"]["plan_tier"] == "team"
+
+    # 3. Dodo Payments Standard Webhooks: upgrades to enterprise, then cancels back to free
+    dodo_payload = json.dumps(
+        {
+            "type": "subscription.active",
+            "data": {
+                "subscription_id": "sub_dodo_003",
+                "customer": {"customer_id": "cus_dodo_003"},
+                "metadata": {"org_id": org_id, "target_tier": "enterprise"},
+            },
+        }
+    ).encode("utf-8")
+    msg_id = "msg_001"
+    ts = "1734500000"
+    dodo_sig = base64.b64encode(
+        hmac.new(b"dodo_secret_bytes_32", f"{msg_id}.{ts}.".encode() + dodo_payload, hashlib.sha256).digest()
+    ).decode("utf-8")
+    assert (
+        client.post(
+            "/api/v1/webhooks/dodo",
+            content=dodo_payload,
+            headers={
+                "webhook-id": msg_id,
+                "webhook-timestamp": ts,
+                "webhook-signature": f"v1,{dodo_sig}",
+                "Content-Type": "application/json",
+            },
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/v1/auth/me", headers=headers).json()["organization"]["plan_tier"] == "enterprise"
+
+    # Cancel via Dodo -> back to free
+    dodo_cancel = json.dumps(
+        {
+            "type": "subscription.cancelled",
+            "data": {"subscription_id": "sub_dodo_003", "metadata": {"org_id": org_id}},
+        }
+    ).encode("utf-8")
+    cancel_sig = base64.b64encode(
+        hmac.new(b"dodo_secret_bytes_32", f"{msg_id}.{ts}.".encode() + dodo_cancel, hashlib.sha256).digest()
+    ).decode("utf-8")
+    assert (
+        client.post(
+            "/api/v1/webhooks/dodo",
+            content=dodo_cancel,
+            headers={
+                "webhook-id": msg_id,
+                "webhook-timestamp": ts,
+                "webhook-signature": f"v1,{cancel_sig}",
+                "Content-Type": "application/json",
+            },
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/v1/auth/me", headers=headers).json()["organization"]["plan_tier"] == "free"

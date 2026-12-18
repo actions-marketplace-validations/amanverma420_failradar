@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from failradar.api.deps import AuthContext, get_auth_context
 from failradar.config import get_settings
-from failradar.saas.billing import PLANS, get_org_usage
+from failradar.saas.billing import PLANS, get_active_billing_provider, get_org_usage
 from failradar.saas.database import get_db
 from failradar.saas.models import ApiKey, Membership, Organization, User
 from failradar.saas.security import (
@@ -57,11 +57,13 @@ def list_plans():
 def list_auth_providers():
     """Expose enabled integrations/auth capabilities to the frontend UI."""
     settings = get_settings()
+    billing_provider = get_active_billing_provider()
     return {
         "github_oauth_enabled": bool(settings.github_client_id and settings.github_client_secret),
         "llm_fallback_enabled": bool(settings.llm_provider and settings.llm_api_key),
         "llm_provider": settings.llm_provider or None,
-        "stripe_live": bool(settings.stripe_secret_key),
+        "billing_provider": billing_provider,
+        "stripe_live": billing_provider != "sandbox",
     }
 
 

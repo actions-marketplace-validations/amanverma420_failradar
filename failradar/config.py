@@ -47,12 +47,39 @@ class Settings(BaseSettings):
     # Slack
     default_slack_webhook: str = ""
 
+    # Billing Provider: auto | stripe | razorpay | lemonsqueezy | dodo | sandbox
+    billing_provider: str = "auto"
+
     # Stripe Billing
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""
     stripe_price_pro: str = "price_pro_monthly"
     stripe_price_team: str = "price_team_monthly"
     stripe_price_enterprise: str = "price_enterprise_monthly"
+
+    # Razorpay Billing (India & International Subscriptions)
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
+    razorpay_plan_pro: str = ""
+    razorpay_plan_team: str = ""
+    razorpay_plan_enterprise: str = ""
+
+    # Lemon Squeezy (Global Merchant of Record - USD/VAT/GST handled automatically)
+    lemonsqueezy_api_key: str = ""
+    lemonsqueezy_store_id: str = ""
+    lemonsqueezy_webhook_secret: str = ""
+    lemonsqueezy_variant_pro: str = ""
+    lemonsqueezy_variant_team: str = ""
+    lemonsqueezy_variant_enterprise: str = ""
+
+    # Dodo Payments (Global Merchant of Record built for Indian & global SaaS founders)
+    dodo_api_key: str = ""
+    dodo_webhook_secret: str = ""
+    dodo_test_mode: bool = False
+    dodo_product_pro: str = ""
+    dodo_product_team: str = ""
+    dodo_product_enterprise: str = ""
 
     # ROI Defaults
     engineer_hourly_rate_usd: float = 95.0

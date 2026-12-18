@@ -983,9 +983,15 @@ async function loadBilling() {
   const usage = await api("/api/v1/billing/usage");
   state.plans = usage.plans || state.plans;
 
-  document.getElementById("billing-stripe-mode").textContent = usage.stripe_connected
-    ? "Stripe Live"
-    : "Local Sandbox Mode";
+  const providerLabels = {
+    dodo: "Dodo Payments Live",
+    lemonsqueezy: "Lemon Squeezy Live",
+    razorpay: "Razorpay Live",
+    stripe: "Stripe Live",
+    sandbox: "Local Sandbox Mode",
+  };
+  const bp = usage.billing_provider || (usage.stripe_connected ? "stripe" : "sandbox");
+  document.getElementById("billing-stripe-mode").textContent = providerLabels[bp] || bp;
 
   const lim = usage.monthly_analyses_limit < 0 ? "Unlimited" : usage.monthly_analyses_limit.toLocaleString();
   const repoLim = usage.repositories_limit < 0 ? "Unlimited" : usage.repositories_limit;
@@ -1012,7 +1018,7 @@ async function upgradePlan(targetTier) {
       method: "POST",
       body: JSON.stringify({ target_tier: targetTier }),
     });
-    if (res.mode === "stripe_live" && res.checkout_url) {
+    if (res.mode !== "sandbox_instant" && res.checkout_url) {
       window.location.href = res.checkout_url;
       return;
     }

@@ -10,7 +10,14 @@ from sqlalchemy.orm import Session
 
 from failradar.adapters import GitHubActionsAdapter, GitLabCIAdapter, JenkinsAdapter
 from failradar.config import get_settings
-from failradar.saas.billing import get_plan, verify_stripe_webhook_signature
+from failradar.saas.billing import (
+    PLANS,
+    get_plan,
+    verify_dodo_webhook_signature,
+    verify_lemonsqueezy_webhook_signature,
+    verify_razorpay_webhook_signature,
+    verify_stripe_webhook_signature,
+)
 from failradar.saas.database import get_db
 from failradar.saas.models import Organization, Repository
 from failradar.saas.service import ingest_failure, record_audit
@@ -198,6 +205,57 @@ async def jenkins_webhook(org_slug: str, request: Request, db: Session = Depends
     }
 
 
+def _apply_billing_update(
+    db: Session,
+    *,
+    provider: str,
+    org_id: str | None,
+    target_tier: str | None,
+    customer_id: str | None = None,
+    subscription_id: str | None = None,
+    downgrade_by_sub_id: str | None = None,
+) -> bool:
+    if downgrade_by_sub_id:
+        org = db.scalar(select(Organization).where(Organization.stripe_subscription_id == downgrade_by_sub_id))
+        if not org and org_id:
+            org = db.get(Organization, org_id)
+        if org:
+            org.plan_tier = "free"
+            record_audit(
+                db,
+                org_id=org.id,
+                actor_email=f"{provider}@billing",
+                action="billing.subscription_canceled",
+                resource_type="subscription",
+                resource_id=downgrade_by_sub_id,
+                detail={"provider": provider, "plan_tier": "free"},
+            )
+            db.commit()
+            return True
+        return False
+
+    if org_id and target_tier in PLANS:
+        org = db.get(Organization, org_id)
+        if org:
+            org.plan_tier = target_tier
+            if customer_id:
+                org.stripe_customer_id = str(customer_id)
+            if subscription_id:
+                org.stripe_subscription_id = str(subscription_id)
+            record_audit(
+                db,
+                org_id=org.id,
+                actor_email=f"{provider}@billing",
+                action="billing.plan_upgraded",
+                resource_type="subscription",
+                resource_id=str(subscription_id or ""),
+                detail={"provider": provider, "plan_tier": target_tier},
+            )
+            db.commit()
+            return True
+    return False
+
+
 @router.post("/stripe")
 async def stripe_billing_webhook(request: Request, db: Session = Depends(get_db)):
     settings = get_settings()
@@ -214,39 +272,142 @@ async def stripe_billing_webhook(request: Request, db: Session = Depends(get_db)
 
     if event_type == "checkout.session.completed":
         meta = obj.get("metadata", {})
-        org_id = meta.get("org_id")
-        target_tier = meta.get("target_tier")
-        if org_id and target_tier:
-            org = db.get(Organization, org_id)
-            if org:
-                org.plan_tier = target_tier
-                org.stripe_customer_id = obj.get("customer") or org.stripe_customer_id
-                org.stripe_subscription_id = obj.get("subscription") or org.stripe_subscription_id
-                record_audit(
-                    db,
-                    org_id=org.id,
-                    actor_email="stripe@billing",
-                    action="billing.plan_upgraded",
-                    resource_type="subscription",
-                    resource_id=org.stripe_subscription_id or "",
-                    detail={"plan_tier": target_tier},
-                )
-                db.commit()
+        _apply_billing_update(
+            db,
+            provider="stripe",
+            org_id=meta.get("org_id"),
+            target_tier=meta.get("target_tier"),
+            customer_id=obj.get("customer"),
+            subscription_id=obj.get("subscription"),
+        )
     elif event_type == "customer.subscription.deleted":
-        sub_id = obj.get("id")
-        if sub_id:
-            org = db.scalar(select(Organization).where(Organization.stripe_subscription_id == sub_id))
-            if org:
-                org.plan_tier = "free"
-                record_audit(
-                    db,
-                    org_id=org.id,
-                    actor_email="stripe@billing",
-                    action="billing.subscription_canceled",
-                    resource_type="subscription",
-                    resource_id=sub_id,
-                    detail={"plan_tier": "free"},
-                )
-                db.commit()
+        _apply_billing_update(
+            db,
+            provider="stripe",
+            org_id=None,
+            target_tier=None,
+            downgrade_by_sub_id=obj.get("id"),
+        )
 
-    return {"received": True, "type": event_type}
+    return {"received": True, "provider": "stripe", "type": event_type}
+
+
+@router.post("/razorpay")
+async def razorpay_billing_webhook(request: Request, db: Session = Depends(get_db)):
+    """Razorpay Subscriptions webhook (India & International)."""
+    settings = get_settings()
+    raw_body = await request.body()
+    sig_header = request.headers.get("x-razorpay-signature", "")
+    if settings.razorpay_webhook_secret and not verify_razorpay_webhook_signature(
+        raw_body, sig_header, settings.razorpay_webhook_secret
+    ):
+        raise HTTPException(status_code=400, detail="Invalid Razorpay signature")
+
+    event = json.loads(raw_body.decode("utf-8") or "{}")
+    event_type = event.get("event", "")
+    sub_entity = event.get("payload", {}).get("subscription", {}).get("entity", {})
+    notes = sub_entity.get("notes") or {}
+
+    if event_type in ("subscription.authenticated", "subscription.activated", "subscription.charged"):
+        _apply_billing_update(
+            db,
+            provider="razorpay",
+            org_id=notes.get("org_id"),
+            target_tier=notes.get("target_tier"),
+            customer_id=sub_entity.get("customer_id"),
+            subscription_id=sub_entity.get("id"),
+        )
+    elif event_type in ("subscription.cancelled", "subscription.halted", "subscription.completed"):
+        _apply_billing_update(
+            db,
+            provider="razorpay",
+            org_id=notes.get("org_id"),
+            target_tier=None,
+            downgrade_by_sub_id=sub_entity.get("id"),
+        )
+
+    return {"received": True, "provider": "razorpay", "type": event_type}
+
+
+@router.post("/lemonsqueezy")
+async def lemonsqueezy_billing_webhook(request: Request, db: Session = Depends(get_db)):
+    """Lemon Squeezy Merchant-of-Record webhook."""
+    settings = get_settings()
+    raw_body = await request.body()
+    sig_header = request.headers.get("x-signature", "")
+    if settings.lemonsqueezy_webhook_secret and not verify_lemonsqueezy_webhook_signature(
+        raw_body, sig_header, settings.lemonsqueezy_webhook_secret
+    ):
+        raise HTTPException(status_code=400, detail="Invalid Lemon Squeezy signature")
+
+    event = json.loads(raw_body.decode("utf-8") or "{}")
+    meta = event.get("meta", {})
+    event_name = meta.get("event_name", "")
+    custom = meta.get("custom_data") or {}
+    data_obj = event.get("data", {})
+    attrs = data_obj.get("attributes", {})
+    sub_id = str(data_obj.get("id") or "")
+
+    if event_name in ("subscription_created", "subscription_updated", "order_created"):
+        status_val = str(attrs.get("status", "active")).lower()
+        if status_val in ("active", "on_trial", "paid"):
+            _apply_billing_update(
+                db,
+                provider="lemonsqueezy",
+                org_id=custom.get("org_id"),
+                target_tier=custom.get("target_tier"),
+                customer_id=str(attrs.get("customer_id") or ""),
+                subscription_id=sub_id,
+            )
+    elif event_name in ("subscription_cancelled", "subscription_expired"):
+        _apply_billing_update(
+            db,
+            provider="lemonsqueezy",
+            org_id=custom.get("org_id"),
+            target_tier=None,
+            downgrade_by_sub_id=sub_id,
+        )
+
+    return {"received": True, "provider": "lemonsqueezy", "type": event_name}
+
+
+@router.post("/dodo")
+async def dodo_billing_webhook(request: Request, db: Session = Depends(get_db)):
+    """Dodo Payments Merchant-of-Record webhook (Standard Webhooks HMAC-SHA256)."""
+    settings = get_settings()
+    raw_body = await request.body()
+    if settings.dodo_webhook_secret and not verify_dodo_webhook_signature(
+        raw_body,
+        request.headers.get("webhook-id", ""),
+        request.headers.get("webhook-timestamp", ""),
+        request.headers.get("webhook-signature", ""),
+        settings.dodo_webhook_secret,
+    ):
+        raise HTTPException(status_code=400, detail="Invalid Dodo Payments signature")
+
+    event = json.loads(raw_body.decode("utf-8") or "{}")
+    event_type = event.get("type", "")
+    data = event.get("data", {})
+    meta = data.get("metadata") or {}
+    sub_id = str(data.get("subscription_id") or data.get("payment_id") or "")
+    cust_id = str((data.get("customer") or {}).get("customer_id") or "")
+
+    if event_type in ("subscription.active", "subscription.renewed", "payment.succeeded"):
+        _apply_billing_update(
+            db,
+            provider="dodo",
+            org_id=meta.get("org_id"),
+            target_tier=meta.get("target_tier"),
+            customer_id=cust_id,
+            subscription_id=sub_id,
+        )
+    elif event_type in ("subscription.cancelled", "subscription.expired", "subscription.failed"):
+        _apply_billing_update(
+            db,
+            provider="dodo",
+            org_id=meta.get("org_id"),
+            target_tier=None,
+            downgrade_by_sub_id=sub_id,
+        )
+
+    return {"received": True, "provider": "dodo", "type": event_type}
