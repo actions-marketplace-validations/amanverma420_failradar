@@ -54,6 +54,10 @@ def _register_org(client: TestClient, email: str, org_name: str):
 
 def test_health_and_public_sandbox(client: TestClient):
     assert client.get("/health").status_code == 200
+    for legal_path in ("/terms", "/privacy", "/refund"):
+        res = client.get(legal_path)
+        assert res.status_code == 200
+        assert "amanv2225@gmail.com" in res.text
     r = client.post(
         "/api/v1/public/analyze",
         json={"raw_log": "No space left on device\nProcess completed with exit code 1", "job_name": "build"},

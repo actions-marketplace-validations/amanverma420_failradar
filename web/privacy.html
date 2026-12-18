@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — FailRadar</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="top-nav">
+    <div class="nav-inner">
+      <a class="brand" href="/">
+        <svg class="brand-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" opacity="0.35"/><path d="M12 12L18 6"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg>
+        <span class="brand-name">FailRadar</span>
+      </a>
+      <div class="nav-actions">
+        <a class="btn btn-ghost" href="/">← Back to FailRadar</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="legal-doc">
+    <div class="legal-meta">Last updated: December 18, 2026</div>
+    <h1>Privacy Policy</h1>
+    <p>This Privacy Policy explains how FailRadar collects, uses, and safeguards information when you visit <strong>https://failradar-saas.onrender.com</strong> or integrate our CLI, GitHub Action, and APIs.</p>
+
+    <h2>1. Information We Collect</h2>
+    <ul>
+      <li><strong>Account Information:</strong> Name, work email address, organization name, and GitHub profile details if you sign in using GitHub OAuth.</li>
+      <li><strong>CI/CD Telemetry &amp; Log Excerpts:</strong> Repository names, branch/commit metadata, job names, error fingerprints, and truncated build log excerpts submitted to your workspace via CLI, webhooks, or API.</li>
+      <li><strong>Billing Metadata:</strong> Subscription tier, customer/subscription identifiers, and billing status. Full payment card details are handled exclusively by our PCI-DSS compliant Merchant of Record (Dodo Payments) and are never stored on FailRadar servers.</li>
+    </ul>
+
+    <h2>2. Public Sandbox</h2>
+    <p>Logs pasted into the unauthenticated Live Sandbox on the landing page are analyzed transiently in memory and are not persisted to any database.</p>
+
+    <h2>3. How We Use Information</h2>
+    <p>We use your data strictly to provide and improve FailRadar: classifying CI failures, clustering recurring errors, scoring flaky tests, delivering PR comments and Slack/webhook notifications you configure, and enforcing subscription quotas. We never sell customer data or build logs to third parties.</p>
+
+    <h2>4. Data Security &amp; Secret Redaction</h2>
+    <p>Passwords are stored using salted scrypt hashes, API keys are stored as SHA-256 hashes, webhook payloads are verified with HMAC-SHA256, and optional LLM fallback requests automatically scrub common token and credential patterns prior to transmission.</p>
+
+    <h2>5. Retention &amp; Deletion</h2>
+    <p>Failure history is retained according to your subscription plan (7 days on Free, 90 days on Pro, 365 days on Team, 3 years on Enterprise). You may request full workspace and data deletion at any time by emailing <a href="mailto:amanv2225@gmail.com">amanv2225@gmail.com</a>.</p>
+
+    <h2>6. Contact</h2>
+    <p>For privacy inquiries or data deletion requests, email <a href="mailto:amanv2225@gmail.com">amanv2225@gmail.com</a>.</p>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span class="muted small">© 2026 FailRadar</span>
+      <div class="legal-links">
+        <a href="/terms">Terms</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/refund">Refunds</a>
+        <a href="mailto:amanv2225@gmail.com">amanv2225@gmail.com</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

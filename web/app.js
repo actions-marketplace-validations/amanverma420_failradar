@@ -479,13 +479,13 @@ function renderTrendChart(days) {
       const label = d.date.slice(5);
       return `
         <g transform="translate(${x},0)">
-          <rect x="0" y="${145 - hTotal}" width="16" height="${hTotal}" rx="4" fill="#6366f1" opacity="0.85">
+          <rect x="0" y="${145 - hTotal}" width="16" height="${hTotal}" rx="3" fill="#e4e4e7" opacity="0.88">
             <title>${d.date}: ${d.total} total failures</title>
           </rect>
-          <rect x="18" y="${145 - hRetry}" width="10" height="${hRetry}" rx="3" fill="#10b981" opacity="0.9">
+          <rect x="18" y="${145 - hRetry}" width="10" height="${hRetry}" rx="2" fill="#22c55e" opacity="0.9">
             <title>${d.date}: ${d.retry_safe} retry-safe</title>
           </rect>
-          <text x="12" y="164" text-anchor="middle" fill="#64748b" font-size="9">${label}</text>
+          <text x="12" y="164" text-anchor="middle" fill="#71717a" font-size="9">${label}</text>
         </g>
       `;
     })

@@ -68,6 +68,18 @@ def create_app() -> FastAPI:
         def serve_index():
             return FileResponse(str(WEB_DIR / "index.html"))
 
+        @app.get("/terms", include_in_schema=False)
+        def serve_terms():
+            return FileResponse(str(WEB_DIR / "terms.html"))
+
+        @app.get("/privacy", include_in_schema=False)
+        def serve_privacy():
+            return FileResponse(str(WEB_DIR / "privacy.html"))
+
+        @app.get("/refund", include_in_schema=False)
+        def serve_refund():
+            return FileResponse(str(WEB_DIR / "refund.html"))
+
     return app
 
 
