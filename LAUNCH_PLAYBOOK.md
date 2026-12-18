@@ -6,13 +6,17 @@ Everything in this repository is wired for immediate open-source adoption and Sa
 
 ## Step 1 — Publish the Open-Source CLI to PyPI (`pip install failradar`)
 
-1. Push this repo to GitHub (`git init && git add . && git commit -m "Initial FailRadar release"`).
-2. In **PyPI** (`pypi.org` -> Account Settings -> Publishing), add a **Trusted Publisher**:
-   - Owner: `<your-github-username>`
-   - Repository: `failradar`
-   - Workflow name: `publish-pypi.yml`
-   - Environment name: `pypi`
-3. Create a GitHub Release tagged `v1.0.0`. The included `.github/workflows/publish-pypi.yml` automatically builds and publishes `failradar` to PyPI.
+1. Make sure **Two-Factor Authentication (2FA)** is enabled on your PyPI account (`https://pypi.org/manage/account/`) — PyPI requires 2FA before publishing.
+2. Push this repo to GitHub.
+3. Go to `https://pypi.org/manage/account/publishing/` and scroll to **"Add a new pending publisher"** (under the **GitHub** tab):
+   - **PyPI Project Name**: `failradar`
+   - **Owner**: `<your-github-username>`
+   - **Repository name**: `failradar`
+   - **Workflow name**: `publish-pypi.yml`
+   - **Environment name**: `pypi`
+4. Click **Add**, then create a GitHub Release tagged `v1.0.0`. The included `.github/workflows/publish-pypi.yml` automatically builds and publishes `failradar` to PyPI.
+
+*(Alternative 10-second direct upload: create an API token at `https://pypi.org/manage/account/token/`, run `pip install twine`, and run `twine upload dist/*`.)*
 
 ---
 
