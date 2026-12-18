@@ -20,7 +20,6 @@ class Settings(BaseSettings):
 
     # Database
     database_url: str = "sqlite:///./failradar.db"
-    auto_seed_demo: bool = True
 
     # GitHub (App / PAT + OAuth Sign-In)
     github_token: str = ""
@@ -73,17 +72,13 @@ class Settings(BaseSettings):
     lemonsqueezy_variant_team: str = ""
     lemonsqueezy_variant_enterprise: str = ""
 
-    # Dodo Payments (Global Merchant of Record built for Indian & global SaaS founders)
+    # Dodo Payments (Global Merchant of Record built for Indian & global SaaS)
     dodo_api_key: str = ""
     dodo_webhook_secret: str = ""
     dodo_test_mode: bool = False
     dodo_product_pro: str = ""
     dodo_product_team: str = ""
     dodo_product_enterprise: str = ""
-
-    # ROI Defaults
-    engineer_hourly_rate_usd: float = 95.0
-    avg_manual_triage_minutes: float = 25.0
 
 
 @lru_cache

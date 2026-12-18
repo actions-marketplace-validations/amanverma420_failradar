@@ -16,8 +16,7 @@ from failradar.api.routes_auth import router as auth_router
 from failradar.api.routes_management import router as management_router
 from failradar.api.routes_webhooks import router as webhooks_router
 from failradar.config import get_settings
-from failradar.saas.database import SessionLocal, init_db
-from failradar.saas.seed import seed_demo_data_async
+from failradar.saas.database import init_db
 
 WEB_DIR = Path(__file__).resolve().parent.parent.parent / "web"
 
@@ -25,13 +24,6 @@ WEB_DIR = Path(__file__).resolve().parent.parent.parent / "web"
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
-    settings = get_settings()
-    if settings.auto_seed_demo:
-        db = SessionLocal()
-        try:
-            await seed_demo_data_async(db)
-        finally:
-            db.close()
     yield
 
 

@@ -12,7 +12,7 @@ Instead of forcing developers to dig through thousands of raw log lines after ev
 - **Answers "Is it safe to retry?"** with evidence snippets, likely owner team, and concrete next steps.
 - **Tracks flaky tests** using historical occurrence & oscillation signals.
 - **Posts clean PR triage comments** and triggers **automated safe retries** (Team/Enterprise).
-- **Quantifies engineering ROI** (hours and USD saved per month) for engineering leadership.
+- **Summarizes CI reliability metrics** (failure counts, retry-safe ratios, recurring clusters, and flaky tests).
 
 ---
 
@@ -27,8 +27,8 @@ failradar server --port 8000
 ```
 
 Open **http://localhost:8000** in your browser:
-- Try the **Live Sandbox** right on the landing page (no login needed).
-- Click **"Launch Pre-Seeded Demo Dashboard"** (or sign in with `demo@failradar.dev` / `demo123456`) to explore the pre-seeded **Acme Cloud Corp** workspace.
+- Test the **Live Sandbox** right on the landing page (in-memory only, no login needed).
+- Create a workspace via email or GitHub OAuth to track your real CI builds.
 - Interactive OpenAPI docs are available at **http://localhost:8000/docs**.
 
 ### Production Deployment (Docker + PostgreSQL + Redis)
@@ -53,9 +53,9 @@ cat ci.log | failradar analyze --format markdown
 Or persist analyses into your FailRadar SaaS workspace for historical clustering, flakiness scoring, Slack alerts, and ROI tracking:
 
 ```bash
-export FAILRADAR_API_URL=http://localhost:8000
-export FAILRADAR_API_KEY=fr_live_demo_failradar_key_2026_acme
-failradar analyze path/to/build.log --repo acme/payments-api --job integration-tests
+export FAILRADAR_API_URL=https://failradar-saas.onrender.com
+export FAILRADAR_API_KEY=<your-api-key-from-dashboard>
+failradar analyze path/to/build.log --repo owner/repo --job integration-tests
 ```
 
 Generate a drop-in GitHub Actions workflow in any repository:

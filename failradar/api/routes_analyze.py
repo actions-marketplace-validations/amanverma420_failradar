@@ -64,14 +64,13 @@ class QuarantineIssueRequest(BaseModel):
 
 @router.get("/public/samples")
 def list_public_samples():
-    """Sample CI failure logs for the landing-page interactive sandbox."""
+    """Example CI failure logs for testing the public in-memory parser."""
     return {
         "samples": [
             {
                 "id": k,
                 "title": v["title"],
                 "provider": v["provider"],
-                "repo": v["repo"],
                 "job": v["job"],
                 "log": v["log"],
             }

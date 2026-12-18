@@ -112,7 +112,7 @@ PLANS: dict[str, PlanSpec] = {
             "15,000 CI failure analyses / month",
             "Up to 100 repositories + cross-repo clusters",
             "Automatic Safe-Retry for infra & flaky failures",
-            "Executive ROI reports, Custom Rules & Audit Logs",
+            "Weekly CI summary reports, Custom Rules & Audit Logs",
         ),
     ),
     "enterprise": PlanSpec(

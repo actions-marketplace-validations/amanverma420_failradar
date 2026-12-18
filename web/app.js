@@ -68,7 +68,6 @@ async function init() {
     toast("Signed in with GitHub!", "success");
   }
 
-  updateRoiCalc();
   await Promise.all([loadPublicSamples(), loadPublicPlans(), loadAuthProviders()]);
   if (state.token) {
     try {
@@ -105,11 +104,11 @@ function startGithubOAuth() {
 async function openRoiDigestModal() {
   try {
     const rep = await api("/api/v1/analytics/roi-report?days=30");
-    document.getElementById("detail-title").textContent = "Executive CI/CD ROI Digest (30 Days)";
+    document.getElementById("detail-title").textContent = "CI/CD Reliability Summary (30 Days)";
     const mdEsc = esc(rep.markdown);
     document.getElementById("detail-body").innerHTML = `
       <div class="stack">
-        <div class="diag-kv"><span>Email Subject</span><strong>${esc(rep.subject)}</strong></div>
+        <div class="diag-kv"><span>Report Subject</span><strong>${esc(rep.subject)}</strong></div>
         <pre id="roi-digest-md" class="code-block">${mdEsc}</pre>
         <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">
           <button class="btn btn-secondary" onclick="sendRoiDigestNow()">Dispatch to Slack / Webhooks</button>
@@ -154,7 +153,6 @@ async function loadPublicSamples() {
       runPublicSandbox();
     });
     renderPresetButtons("dash-presets", (s) => {
-      document.getElementById("ingest-repo").value = s.repo;
       document.getElementById("ingest-provider").value = s.provider;
       document.getElementById("ingest-job").value = s.job;
       document.getElementById("ingest-log").value = s.log;
@@ -251,34 +249,6 @@ function renderAnalysisHTML(a, prMarkdown = "") {
   `;
 }
 
-function updateRoiCalc() {
-  const devs = Number(document.getElementById("roi-devs").value);
-  const fails = Number(document.getElementById("roi-fails").value);
-  const rate = Number(document.getElementById("roi-rate").value);
-  document.getElementById("roi-devs-val").textContent = devs;
-  document.getElementById("roi-fails-val").textContent = fails;
-  document.getElementById("roi-rate-val").textContent = `$${rate}`;
-
-  // Assume 20 mins saved per triaged failure, 4.3 weeks/month, 70% adoption
-  const monthlyFailures = Math.round(devs * fails * 4.3);
-  const hoursSaved = Math.round((monthlyFailures * 20 * 0.7) / 60);
-  const usdSaved = Math.round(hoursSaved * rate);
-  let rec = "Pro ($49/mo)";
-  let cost = 49;
-  if (monthlyFailures > 2500) {
-    rec = "Team ($199/mo)";
-    cost = 199;
-  }
-  if (monthlyFailures > 15000) {
-    rec = "Enterprise ($999/mo)";
-    cost = 999;
-  }
-  const mult = Math.max(1, Math.round(usdSaved / cost));
-  document.getElementById("roi-hours-saved").textContent = `${hoursSaved.toLocaleString()} hrs`;
-  document.getElementById("roi-usd-saved").textContent = `$${usdSaved.toLocaleString()} / mo`;
-  document.getElementById("roi-plan-rec").textContent = `${rec} · ${mult}x ROI`;
-}
-
 async function loadPublicPlans() {
   try {
     const data = await api("/api/v1/plans");
@@ -296,10 +266,9 @@ function renderPricingGrid(containerId, isBillingView) {
   el.innerHTML = state.plans
     .map((p) => {
       const isCurrent = isBillingView && activeTier === p.tier;
-      const featured = p.tier === "pro" ? " featured" : "";
       const wide = p.tier === "enterprise" ? " enterprise-wide" : "";
       const priceLabel = p.monthly_price_usd === 0 ? "$0" : `$${p.monthly_price_usd}`;
-      const btnStyle = p.tier === "pro" ? "btn-pine" : p.tier === "team" ? "btn-primary" : "btn-secondary";
+      const btnStyle = p.tier === "pro" || p.tier === "team" ? "btn-primary" : "btn-secondary";
       const btn = isBillingView
         ? isCurrent
           ? `<button class="btn btn-secondary ${wide ? "" : "btn-full"}" disabled>Current Plan</button>`
@@ -307,11 +276,10 @@ function renderPricingGrid(containerId, isBillingView) {
         : `<button class="btn ${btnStyle} ${wide ? "" : "btn-full"}" onclick="openAuthModal('register')">${p.monthly_price_usd === 0 ? "Start free" : `Choose ${esc(p.name)}`}</button>`;
 
       return `
-        <div class="plan-card${featured}${wide}">
+        <div class="plan-card${wide}">
           <div>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
               <strong>${esc(p.name)}</strong>
-              ${p.tier === "pro" ? '<span class="badge badge-indigo">Recommended</span>' : ""}
             </div>
             <div class="plan-price">${priceLabel} <span>/ month</span></div>
             <ul class="plan-features">
@@ -368,22 +336,6 @@ async function submitAuth(e) {
     state.token = data.access_token;
     localStorage.setItem("failradar_token", state.token);
     closeAuthModal();
-    await loadMeAndEnterApp();
-  } catch (err) {
-    toast(err.message, "error");
-  }
-}
-
-async function loginDemo() {
-  try {
-    const data = await api("/api/v1/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email: "demo@failradar.dev", password: "demo123456" }),
-    });
-    state.token = data.access_token;
-    localStorage.setItem("failradar_token", state.token);
-    closeAuthModal();
-    toast("Entered Acme Cloud Corp demo workspace", "success");
     await loadMeAndEnterApp();
   } catch (err) {
     toast(err.message, "error");
@@ -449,13 +401,15 @@ async function loadOverview() {
     const data = await api("/api/v1/analytics?days=30");
     const s = data.summary;
     document.getElementById("kpi-total").textContent = s.total_failures.toLocaleString();
-    document.getElementById("kpi-confidence").textContent = `Avg confidence ${s.avg_confidence_pct}%`;
+    document.getElementById("kpi-confidence").textContent = s.total_failures
+      ? `Avg rule confidence ${s.avg_confidence_pct}%`
+      : "No builds ingested yet";
     document.getElementById("kpi-retry-pct").textContent = `${s.retry_safe_pct}%`;
     document.getElementById("kpi-retry-count").textContent = `${s.retry_safe_count} of ${s.total_failures} builds safe to retry`;
-    document.getElementById("kpi-hours").textContent = `${s.hours_saved} hrs`;
-    document.getElementById("kpi-flaky-sub").textContent = `${s.flaky_count} flaky · ${s.infra_count} infra`;
-    document.getElementById("kpi-usd").textContent = `$${Math.round(s.estimated_usd_saved).toLocaleString()}`;
-    document.getElementById("kpi-rate-sub").textContent = `At $${s.engineer_hourly_rate_usd}/hr eng rate`;
+    document.getElementById("kpi-noncode").textContent = `${s.non_code_count ?? 0}`;
+    document.getElementById("kpi-flaky-sub").textContent = `${s.flaky_count} flaky · ${s.infra_count} infra (${s.non_code_pct}%)`;
+    document.getElementById("kpi-clusters").textContent = `${s.distinct_clusters ?? 0}`;
+    document.getElementById("kpi-clusters-sub").textContent = "Unique root-cause fingerprints";
 
     renderTrendChart(data.daily_trend || []);
     renderCategoryBars(data.by_category || {}, s.total_failures || 1);
@@ -811,15 +765,18 @@ async function launchGithubAppManifest() {
 
 /* ==================== WORKSPACE INGEST ==================== */
 async function submitOrgIngest() {
+  const repo_name = document.getElementById("ingest-repo").value.trim();
+  const raw_log = document.getElementById("ingest-log").value.trim();
+  if (!repo_name) return toast("Enter a repository name (e.g. owner/repo)", "error");
+  if (!raw_log) return toast("Paste a log to analyze", "error");
   const payload = {
-    repo_name: document.getElementById("ingest-repo").value.trim() || "acme/app",
+    repo_name,
     provider: document.getElementById("ingest-provider").value,
     job_name: document.getElementById("ingest-job").value.trim() || "ci-build",
     branch: document.getElementById("ingest-branch").value.trim() || "main",
-    raw_log: document.getElementById("ingest-log").value.trim(),
+    raw_log,
     persist: true,
   };
-  if (!payload.raw_log) return toast("Paste a log to analyze", "error");
   try {
     const res = await api("/api/v1/failures/ingest", { method: "POST", body: JSON.stringify(payload) });
     document.getElementById("ingest-result").innerHTML = renderAnalysisHTML(res.analysis, res.pr_markdown);
@@ -1010,7 +967,6 @@ async function loadBilling() {
   `;
 
   document.getElementById("settings-org-name").value = state.me.organization.name;
-  document.getElementById("settings-hourly-rate").value = state.me.organization.engineer_hourly_rate || 95;
   renderPricingGrid("billing-plans-grid", true);
 }
 
@@ -1035,10 +991,10 @@ async function upgradePlan(targetTier) {
 
 async function saveOrgSettings() {
   const name = document.getElementById("settings-org-name").value.trim();
-  const engineer_hourly_rate = Number(document.getElementById("settings-hourly-rate").value);
+  if (!name) return toast("Enter an organization name", "error");
   try {
-    await api("/api/v1/org/settings", { method: "PATCH", body: JSON.stringify({ name, engineer_hourly_rate }) });
-    toast("Organization settings saved", "success");
+    await api("/api/v1/org/settings", { method: "PATCH", body: JSON.stringify({ name }) });
+    toast("Workspace settings saved", "success");
     state.me = await api("/api/v1/auth/me");
     renderSidebar();
     loadOverview();

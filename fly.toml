@@ -6,7 +6,6 @@ primary_region = "iad"
 
 [env]
   FAILRADAR_ENV = "production"
-  FAILRADAR_AUTO_SEED_DEMO = "true"
 
 [http_service]
   internal_port = 8000

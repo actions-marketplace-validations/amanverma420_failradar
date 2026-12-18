@@ -283,7 +283,7 @@ def serialize_failure(f: BuildFailure) -> dict[str, Any]:
 
 
 def compute_org_analytics(db: Session, org: Organization, days: int = 30) -> dict[str, Any]:
-    """Compute executive KPIs, category distribution, daily trend, top flaky tests, and ROI."""
+    """Compute factual CI/CD failure metrics, category breakdown, daily trend, and recurring clusters."""
     since = utcnow() - timedelta(days=days)
     failures = db.scalars(
         select(BuildFailure)
@@ -298,11 +298,7 @@ def compute_org_analytics(db: Session, org: Organization, days: int = 30) -> dic
     non_code_count = sum(
         1 for f in failures if f.category in ("infrastructure", "flaky_test", "dependency", "configuration")
     )
-
-    total_minutes_saved = sum(f.estimated_minutes_saved for f in failures)
-    hours_saved = round(total_minutes_saved / 60.0, 1)
-    hourly_rate = org.engineer_hourly_rate or get_settings().engineer_hourly_rate_usd
-    dollars_saved = round(hours_saved * hourly_rate, 0)
+    distinct_clusters = len({f.fingerprint for f in failures})
 
     by_category = Counter(f.category for f in failures)
     by_provider = Counter(f.provider for f in failures)
@@ -369,11 +365,10 @@ def compute_org_analytics(db: Session, org: Organization, days: int = 30) -> dic
             "retry_safe_pct": round((retry_safe_count / total) * 100, 1) if total else 0.0,
             "flaky_count": flaky_count,
             "infra_count": infra_count,
+            "non_code_count": non_code_count,
             "non_code_pct": round((non_code_count / total) * 100, 1) if total else 0.0,
+            "distinct_clusters": distinct_clusters,
             "avg_confidence_pct": round((sum(f.confidence for f in failures) / total) * 100, 1) if total else 0.0,
-            "hours_saved": hours_saved,
-            "estimated_usd_saved": dollars_saved,
-            "engineer_hourly_rate_usd": hourly_rate,
         },
         "by_category": dict(by_category),
         "by_provider": dict(by_provider),
@@ -386,7 +381,7 @@ def compute_org_analytics(db: Session, org: Organization, days: int = 30) -> dic
 
 
 def build_executive_roi_report(db: Session, org: Organization, days: int = 30) -> dict[str, Any]:
-    """Generate a ready-to-share Executive ROI Digest & Upgrade Business Case for engineering leaders."""
+    """Generate a strictly factual CI/CD Reliability Summary report from recorded workspace failures."""
     analytics = compute_org_analytics(db, org, days=days)
     s = analytics["summary"]
     clusters = analytics["top_clusters"]
@@ -395,48 +390,34 @@ def build_executive_roi_report(db: Session, org: Organization, days: int = 30) -
 
     top_issue_lines = [
         f"- {c['root_cause']} ({c['occurrence_count']}x across {', '.join(c['affected_repos'][:3])})"
-        for c in clusters[:4]
+        for c in clusters[:5]
     ]
     if not top_issue_lines:
-        top_issue_lines = ["- No recurring failure clusters recorded in this window yet."]
+        top_issue_lines = ["- No failure clusters recorded in this window yet."]
 
-    flaky_lines = [f"- `{t['test']}` ({t['failures']} flaky failures)" for t in flaky_tests[:4]]
+    flaky_lines = [f"- `{t['test']}` ({t['failures']} flaky failures)" for t in flaky_tests[:5]]
 
     plan = get_plan(org.plan_tier)
-    recommended_upgrade = None
-    if org.plan_tier == "free":
-        recommended_upgrade = (
-            "Upgrade to Pro ($49/mo) for 2,500 analyses/mo, 90-day flaky history, and Slack alerts — "
-            f"projected ROI is {max(1, round(s['estimated_usd_saved'] / 49))}x."
-        )
-    elif org.plan_tier == "pro" and s["retry_safe_count"] >= 3:
-        recommended_upgrade = (
-            f"Upgrade to Team ($199/mo) to enable Automatic Safe-Retry on your {s['retry_safe_count']} "
-            f"retry-safe builds and cross-repo RBAC/Audit Logs."
-        )
-
     subject = (
-        f"[FailRadar ROI Digest] {org.name}: {s['hours_saved']} eng hrs "
-        f"(${int(s['estimated_usd_saved']):,}) reclaimed in last {days}d"
+        f"[FailRadar CI Summary] {org.name}: {s['total_failures']} failures triaged "
+        f"({s['retry_safe_count']} retry-safe) in last {days}d"
     )
     body_lines = [
-        f"# FailRadar Executive CI/CD ROI Report — {org.name}",
-        f"**Period:** Last {days} days · **Current Plan:** {plan.name}",
+        f"# FailRadar CI/CD Reliability Summary — {org.name}",
+        f"**Period:** Last {days} days · **Plan:** {plan.name}",
         "",
-        "## Headline Impact",
-        f"- **CI Failures Triaged:** {s['total_failures']} across {len(repos)} active repos",
-        f"- **Non-Code Failures Caught:** {s['non_code_pct']}% ({s['infra_count']} infra + {s['flaky_count']} flaky signals)",
-        f"- **Safe-to-Retry Builds Identified:** {s['retry_safe_count']} ({s['retry_safe_pct']}%)",
-        f"- **Estimated Engineering Time Reclaimed:** {s['hours_saved']} hours",
-        f"- **Estimated Dollar Value Saved:** ${int(s['estimated_usd_saved']):,} (at ${int(s['engineer_hourly_rate_usd'])}/hr)",
+        "## Observed Metrics",
+        f"- **Total CI Failures Analyzed:** {s['total_failures']} across {len(repos)} repository(ies)",
+        f"- **Distinct Root-Cause Clusters:** {s['distinct_clusters']}",
+        f"- **Non-Code Failures (Infra / Flaky / Dep / Config):** {s['non_code_count']} ({s['non_code_pct']}%)",
+        f"- **Classified Safe to Retry:** {s['retry_safe_count']} ({s['retry_safe_pct']}%)",
+        f"- **Infrastructure Failures:** {s['infra_count']} · **Flaky Signals:** {s['flaky_count']}",
         "",
         "## Top Recurring Root Causes",
         *top_issue_lines,
     ]
     if flaky_lines:
-        body_lines.extend(["", "## Top Flaky Tests to Quarantine", *flaky_lines])
-    if recommended_upgrade:
-        body_lines.extend(["", "## Recommended Next Step", recommended_upgrade])
+        body_lines.extend(["", "## Recurring Flaky Tests", *flaky_lines])
 
     return {
         "org_name": org.name,
@@ -444,7 +425,6 @@ def build_executive_roi_report(db: Session, org: Organization, days: int = 30) -
         "subject": subject,
         "markdown": "\n".join(body_lines),
         "summary": s,
-        "recommended_upgrade": recommended_upgrade,
     }
 
 

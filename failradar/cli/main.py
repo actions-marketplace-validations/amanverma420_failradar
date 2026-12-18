@@ -117,26 +117,6 @@ def server(host: str, port: int, reload: bool) -> None:
     uvicorn.run("failradar.api.app:app", host=host, port=port, reload=reload)
 
 
-@cli.command()
-def seed() -> None:
-    """Initialize the database and seed the Acme Cloud Corp demo workspace."""
-    from failradar.saas.database import SessionLocal, init_db
-    from failradar.saas.seed import DEMO_API_KEY, DEMO_EMAIL, DEMO_PASSWORD, seed_demo_data
-
-    init_db()
-    db = SessionLocal()
-    try:
-        created = seed_demo_data(db)
-        if created:
-            click.echo("Seeded Acme Cloud Corp demo workspace!")
-        else:
-            click.echo("Demo workspace already exists.")
-        click.echo(f"  Dashboard Login : {DEMO_EMAIL} / {DEMO_PASSWORD}")
-        click.echo(f"  Demo API Key    : {DEMO_API_KEY}")
-    finally:
-        db.close()
-
-
 @cli.command("init-action")
 @click.option("--output", default=".github/workflows/failradar.yml", help="Workflow file path to create.")
 def init_action(output: str) -> None:

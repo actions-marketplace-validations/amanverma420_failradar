@@ -98,10 +98,10 @@ def test_auth_multi_tenancy_and_api_key_flow(client: TestClient):
     assert list_b["count"] == 0
     assert client.get(f"/api/v1/failures/{failure_id}", headers=headers_b).status_code == 404
 
-    # Analytics reflects ROI metrics
+    # Analytics reflects factual failure metrics
     analytics = client.get("/api/v1/analytics", headers=headers_a).json()
     assert analytics["summary"]["total_failures"] == 1
-    assert analytics["summary"]["hours_saved"] > 0
+    assert analytics["summary"]["distinct_clusters"] == 1
 
 
 def test_plan_gating_and_sandbox_upgrade_and_stripe_webhook(client: TestClient):
@@ -238,8 +238,8 @@ def test_auth_providers_github_oauth_guard_and_roi_report(client: TestClient):
     assert rep.status_code == 200
     body = rep.json()
     assert "ScaleUp Eng" in body["subject"]
-    assert "FailRadar Executive CI/CD ROI Report" in body["markdown"]
-    assert body["recommended_upgrade"] is not None
+    assert "FailRadar CI/CD Reliability Summary" in body["markdown"]
+    assert body["summary"]["retry_safe_count"] == 1
 
 
 def test_v11_custom_rules_github_app_manifest_quarantine_and_digest(client: TestClient):
