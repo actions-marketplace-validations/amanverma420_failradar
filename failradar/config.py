@@ -1,0 +1,64 @@
+"""Central application configuration backed by environment variables."""
+
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="FAILRADAR_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "FailRadar"
+    env: str = "development"
+    base_url: str = "http://localhost:8000"
+    secret_key: str = "dev-insecure-secret-key-change-in-production-32chars"
+    access_token_expire_minutes: int = 60 * 24 * 7  # 7 days
+
+    # Database
+    database_url: str = "sqlite:///./failradar.db"
+    auto_seed_demo: bool = True
+
+    # GitHub (App / PAT + OAuth Sign-In)
+    github_token: str = ""
+    github_webhook_secret: str = ""
+    github_client_id: str = ""
+    github_client_secret: str = ""
+
+    # Optional LLM Fallback (only invoked when deterministic rules return 'unknown')
+    llm_provider: str = ""  # openai | anthropic | gemini | openai_compatible
+    llm_api_key: str = ""
+    llm_model: str = ""
+    llm_base_url: str = ""
+
+    # GitLab
+    gitlab_token: str = ""
+    gitlab_webhook_token: str = ""
+    gitlab_url: str = "https://gitlab.com"
+
+    # Jenkins
+    jenkins_user: str = ""
+    jenkins_token: str = ""
+    jenkins_webhook_token: str = ""
+
+    # Slack
+    default_slack_webhook: str = ""
+
+    # Stripe Billing
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_price_pro: str = "price_pro_monthly"
+    stripe_price_team: str = "price_team_monthly"
+    stripe_price_enterprise: str = "price_enterprise_monthly"
+
+    # ROI Defaults
+    engineer_hourly_rate_usd: float = 95.0
+    avg_manual_triage_minutes: float = 25.0
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

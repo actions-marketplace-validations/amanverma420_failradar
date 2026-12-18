@@ -1,0 +1,45 @@
+"""SQLAlchemy 2.0 database engine and session lifecycle (SQLite dev / PostgreSQL prod)."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+from failradar.config import get_settings
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def _build_engine(database_url: str | None = None):
+    url = database_url or get_settings().database_url
+    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+    return create_engine(url, connect_args=connect_args, pool_pre_ping=True, future=True)
+
+
+engine = _build_engine()
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+def configure_database(database_url: str) -> None:
+    """Reconfigure engine and session factory (used in tests or runtime overrides)."""
+    global engine, SessionLocal
+    engine = _build_engine(database_url)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+def init_db() -> None:
+    import failradar.saas.models  # noqa: F401
+
+    Base.metadata.create_all(bind=engine)
+
+
+def get_db() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()

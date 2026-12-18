@@ -1,0 +1,330 @@
+"""Authentication, organization registration, and public pricing endpoints."""
+
+from __future__ import annotations
+
+import re
+import secrets
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
+
+import httpx
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from failradar.api.deps import AuthContext, get_auth_context
+from failradar.config import get_settings
+from failradar.saas.billing import PLANS, get_org_usage
+from failradar.saas.database import get_db
+from failradar.saas.models import ApiKey, Membership, Organization, User
+from failradar.saas.security import (
+    create_access_token,
+    generate_api_key,
+    hash_password,
+    verify_password,
+)
+from failradar.saas.service import record_audit
+
+router = APIRouter(prefix="/api/v1", tags=["Auth & Plans"])
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=6, max_length=128)
+    full_name: str = Field(..., min_length=2, max_length=120)
+    org_name: str = Field(..., min_length=2, max_length=120)
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+def _slugify(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return slug[:60] or "workspace"
+
+
+@router.get("/plans")
+def list_plans():
+    return {"plans": [p.to_dict() for p in PLANS.values()]}
+
+
+@router.get("/auth/providers")
+def list_auth_providers():
+    """Expose enabled integrations/auth capabilities to the frontend UI."""
+    settings = get_settings()
+    return {
+        "github_oauth_enabled": bool(settings.github_client_id and settings.github_client_secret),
+        "llm_fallback_enabled": bool(settings.llm_provider and settings.llm_api_key),
+        "llm_provider": settings.llm_provider or None,
+        "stripe_live": bool(settings.stripe_secret_key),
+    }
+
+
+@router.get("/auth/github")
+def github_oauth_start():
+    """Redirect user to GitHub OAuth 2.0 consent screen."""
+    settings = get_settings()
+    if not settings.github_client_id or not settings.github_client_secret:
+        raise HTTPException(
+            status_code=501,
+            detail="GitHub OAuth is not configured yet. Set FAILRADAR_GITHUB_CLIENT_ID and FAILRADAR_GITHUB_CLIENT_SECRET in .env.",
+        )
+    now = datetime.now(timezone.utc)
+    state_token = jwt.encode(
+        {
+            "purpose": "github_oauth",
+            "nonce": secrets.token_hex(8),
+            "exp": int((now + timedelta(minutes=10)).timestamp()),
+        },
+        settings.secret_key,
+        algorithm="HS256",
+    )
+    params = urlencode(
+        {
+            "client_id": settings.github_client_id,
+            "redirect_uri": f"{settings.base_url.rstrip('/')}/api/v1/auth/github/callback",
+            "scope": "read:user user:email",
+            "state": state_token,
+        }
+    )
+    return RedirectResponse(url=f"https://github.com/login/oauth/authorize?{params}", status_code=302)
+
+
+@router.get("/auth/github/callback")
+async def github_oauth_callback(
+    code: str = Query(...),
+    state: str = Query(...),
+    db: Session = Depends(get_db),
+):
+    """Complete GitHub OAuth 2.0 sign-in, auto-provision workspace if new, and redirect with JWT."""
+    settings = get_settings()
+    if not settings.github_client_id or not settings.github_client_secret:
+        raise HTTPException(status_code=501, detail="GitHub OAuth is not configured.")
+
+    try:
+        decoded = jwt.decode(state, settings.secret_key, algorithms=["HS256"])
+        if decoded.get("purpose") != "github_oauth":
+            raise ValueError("Invalid OAuth state")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid or expired OAuth state parameter") from exc
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        tok_resp = await client.post(
+            "https://github.com/login/oauth/access_token",
+            headers={"Accept": "application/json"},
+            data={
+                "client_id": settings.github_client_id,
+                "client_secret": settings.github_client_secret,
+                "code": code,
+            },
+        )
+        tok_resp.raise_for_status()
+        gh_access_token = tok_resp.json().get("access_token")
+        if not gh_access_token:
+            raise HTTPException(status_code=400, detail="GitHub did not return an access token")
+
+        gh_headers = {
+            "Authorization": f"Bearer {gh_access_token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "FailRadar-OAuth/1.0",
+        }
+        profile_resp = await client.get("https://api.github.com/user", headers=gh_headers)
+        profile_resp.raise_for_status()
+        profile = profile_resp.json()
+
+        email = (profile.get("email") or "").strip().lower()
+        if not email:
+            emails_resp = await client.get("https://api.github.com/user/emails", headers=gh_headers)
+            if emails_resp.status_code == 200:
+                emails = emails_resp.json()
+                primary = next((e["email"] for e in emails if e.get("primary") and e.get("verified")), None)
+                email = (primary or (emails[0]["email"] if emails else "")).strip().lower()
+        if not email:
+            login_name = profile.get("login", "ghuser")
+            email = f"{login_name}@users.noreply.github.com"
+
+    full_name = (profile.get("name") or profile.get("login") or "GitHub User").strip()
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None:
+        org_name = f"{profile.get('company') or profile.get('login') or full_name} Workspace".strip().lstrip("@")
+        base_slug = _slugify(org_name)
+        slug = base_slug
+        counter = 1
+        while db.scalar(select(Organization).where(Organization.slug == slug)):
+            counter += 1
+            slug = f"{base_slug}-{counter}"
+
+        org = Organization(name=org_name[:120], slug=slug, plan_tier="free")
+        db.add(org)
+        db.flush()
+
+        user = User(
+            email=email,
+            full_name=full_name[:120],
+            password_hash=hash_password(secrets.token_urlsafe(24)),
+        )
+        db.add(user)
+        db.flush()
+
+        db.add(Membership(user_id=user.id, org_id=org.id, role="owner"))
+        _, prefix, key_hash = generate_api_key()
+        db.add(
+            ApiKey(
+                org_id=org.id,
+                name="Default GitHub OAuth Key",
+                key_prefix=prefix,
+                key_hash=key_hash,
+                scopes="analyze,ingest,read",
+            )
+        )
+        record_audit(
+            db,
+            org_id=org.id,
+            actor_email=email,
+            action="user.github_oauth_registered",
+            resource_type="user",
+            resource_id=user.id,
+            detail={"github_login": profile.get("login")},
+        )
+        db.commit()
+        role = "owner"
+    else:
+        membership = db.scalar(select(Membership).where(Membership.user_id == user.id))
+        org = db.get(Organization, membership.org_id) if membership else None
+        if not org:
+            raise HTTPException(status_code=403, detail="Account has no workspace attached")
+        role = membership.role
+
+    access_token = create_access_token(user.id, org.id, user.email, role)
+    return RedirectResponse(url=f"/?oauth_token={access_token}", status_code=302)
+
+
+@router.post("/auth/register", status_code=status.HTTP_201_CREATED)
+def register(payload: RegisterRequest, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid work email address")
+
+    existing = db.scalar(select(User).where(User.email == email))
+    if existing:
+        raise HTTPException(status_code=409, detail="An account with this email already exists")
+
+    base_slug = _slugify(payload.org_name)
+    slug = base_slug
+    counter = 1
+    while db.scalar(select(Organization).where(Organization.slug == slug)):
+        counter += 1
+        slug = f"{base_slug}-{counter}"
+
+    org = Organization(name=payload.org_name.strip(), slug=slug, plan_tier="free")
+    db.add(org)
+    db.flush()
+
+    user = User(
+        email=email,
+        full_name=payload.full_name.strip(),
+        password_hash=hash_password(payload.password),
+    )
+    db.add(user)
+    db.flush()
+
+    membership = Membership(user_id=user.id, org_id=org.id, role="owner")
+    db.add(membership)
+
+    raw_key, key_prefix, key_hash = generate_api_key()
+    db.add(
+        ApiKey(
+            org_id=org.id,
+            name="Default CI Key",
+            key_prefix=key_prefix,
+            key_hash=key_hash,
+            scopes="analyze,ingest,read",
+        )
+    )
+    record_audit(
+        db,
+        org_id=org.id,
+        actor_email=email,
+        action="user.registered",
+        resource_type="organization",
+        resource_id=org.id,
+        detail={"org_name": org.name, "slug": org.slug},
+    )
+    db.commit()
+
+    token = create_access_token(user.id, org.id, user.email, "owner")
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "initial_api_key": raw_key,
+        "user": {"id": user.id, "email": user.email, "full_name": user.full_name, "role": "owner"},
+        "organization": {
+            "id": org.id,
+            "name": org.name,
+            "slug": org.slug,
+            "plan_tier": org.plan_tier,
+            "webhook_secret": org.webhook_secret,
+        },
+    }
+
+
+@router.post("/auth/login")
+def login(payload: LoginRequest, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    user = db.scalar(select(User).where(User.email == email))
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    membership = db.scalar(select(Membership).where(Membership.user_id == user.id))
+    if not membership:
+        raise HTTPException(status_code=403, detail="User is not attached to any organization")
+    org = db.get(Organization, membership.org_id)
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+
+    token = create_access_token(user.id, org.id, user.email, membership.role)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {"id": user.id, "email": user.email, "full_name": user.full_name, "role": membership.role},
+        "organization": {
+            "id": org.id,
+            "name": org.name,
+            "slug": org.slug,
+            "plan_tier": org.plan_tier,
+            "webhook_secret": org.webhook_secret,
+            "engineer_hourly_rate": org.engineer_hourly_rate,
+        },
+    }
+
+
+@router.get("/auth/me")
+def get_me(auth: AuthContext = Depends(get_auth_context), db: Session = Depends(get_db)):
+    usage = get_org_usage(db, auth.org)
+    return {
+        "user": (
+            {
+                "id": auth.user.id,
+                "email": auth.user.email,
+                "full_name": auth.user.full_name,
+                "role": auth.role,
+            }
+            if auth.user
+            else None
+        ),
+        "auth_method": auth.auth_method,
+        "organization": {
+            "id": auth.org.id,
+            "name": auth.org.name,
+            "slug": auth.org.slug,
+            "plan_tier": auth.org.plan_tier,
+            "webhook_secret": auth.org.webhook_secret,
+            "engineer_hourly_rate": auth.org.engineer_hourly_rate,
+        },
+        "usage": usage,
+    }

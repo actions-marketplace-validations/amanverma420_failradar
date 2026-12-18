@@ -1,0 +1,748 @@
+"""Battle-tested deterministic rule catalog covering real-world CI/CD failure modes."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from failradar.core.models import FailureCategory
+
+
+@dataclass(frozen=True)
+class ClassificationRule:
+    rule_id: str
+    category: FailureCategory
+    subcategory: str
+    root_cause: str
+    summary_template: str
+    patterns: tuple[re.Pattern[str], ...]
+    priority: int  # Higher wins on ties
+    confidence: float
+    retry_safe: bool
+    retry_reason: str
+    owner_team: str
+    suggested_actions: tuple[str, ...]
+    estimated_minutes_saved: float = 22.0
+    exit_codes: tuple[int, ...] = field(default_factory=tuple)
+
+
+def _rx(*patterns: str) -> tuple[re.Pattern[str], ...]:
+    return tuple(re.compile(p, re.IGNORECASE | re.DOTALL) for p in patterns)
+
+
+CLASSIFICATION_RULES: tuple[ClassificationRule, ...] = (
+    # ========================
+    # 1. INFRASTRUCTURE (High Priority — Highest ROI for auto-retry!)
+    # ========================
+    ClassificationRule(
+        rule_id="infra_docker_rate_limit",
+        category=FailureCategory.INFRASTRUCTURE,
+        subcategory="docker_registry_rate_limit",
+        root_cause="Docker Hub pull rate limit exceeded (429 Too Many Requests)",
+        summary_template="Container image pull was throttled by Docker Hub anonymous rate limits rather than a code defect.",
+        patterns=_rx(
+            r"toomanyrequests:\s*You have reached your pull rate limit",
+            r"429 Too Many Requests.*(?:docker\.io|registry-1\.docker\.io|ghcr\.io)",
+            r"You have reached your unauthenticated pull rate limit",
+        ),
+        priority=98,
+        confidence=0.97,
+        retry_safe=True,
+        retry_reason="Transient registry throttle; safe to retry after authenticating or brief backoff.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Authenticate CI runners with Docker Hub or mirror base images into ECR / GAR / GHCR.",
+            "Retry the affected stage once registry credentials are active or rate-limit window resets.",
+            "Enable Docker layer caching in your CI workflow to cut redundant pulls.",
+        ),
+        estimated_minutes_saved=25.0,
+    ),
+    ClassificationRule(
+        rule_id="infra_docker_registry_timeout",
+        category=FailureCategory.INFRASTRUCTURE,
+        subcategory="docker_registry_timeout",
+        root_cause="Container registry network timeout or 5xx outage",
+        summary_template="Image pull/push failed due to a transient container registry timeout or upstream 5xx response.",
+        patterns=_rx(
+            r"(?:error pulling image|failed to solve|Get \"https://registry-1\.docker\.io).*(?:i/o timeout|TLS handshake timeout|EOF|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)",
+            r"received unexpected HTTP status:\s*50[234]\s+(?:Bad Gateway|Service Unavailable|Gateway Timeout)",
+            r"docker.*(?:TLS handshake timeout|Client\.Timeout exceeded)",
+        ),
+        priority=95,
+        confidence=0.94,
+        retry_safe=True,
+        retry_reason="Upstream container registry outage/timeout; code is unaffected.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Retry the failed CI job immediately.",
+            "Check registry status page (Docker Hub / GHCR / ECR) if failures repeat across builds.",
+            "Configure registry pull-through cache for resilience against external outages.",
+        ),
+        estimated_minutes_saved=24.0,
+    ),
+    ClassificationRule(
+        rule_id="infra_oom_killed",
+        category=FailureCategory.INFRASTRUCTURE,
+        subcategory="out_of_memory",
+        root_cause="Runner or container exceeded memory limit (OOMKilled / Exit 137)",
+        summary_template="The build process was terminated by the OS OOM killer (SIGKILL / exit code 137) or exhausted heap memory.",
+        patterns=_rx(
+            r"OOMKilled",
+            r"FATAL ERROR:.*(?:JavaScript heap out of memory|Reached heap limit Allocation failed)",
+            r"java\.lang\.OutOfMemoryError",
+            r"Cannot allocate memory",
+            r"Killed\s+.*(?:npm|node|pytest|python|gradle|mvn|cargo|go|webpack|vite|tsc)",
+            r"exit code 137",
+        ),
+        priority=96,
+        confidence=0.95,
+        retry_safe=False,
+        retry_reason="Likely to recur unless runner memory is increased or concurrency is reduced.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Increase CI runner memory or set NODE_OPTIONS='--max-old-space-size=4096' / JVM -Xmx.",
+            "Reduce parallel test workers (e.g. pytest -n 2 or jest --maxWorkers=2).",
+            "Profile recent dependency or bundler changes for memory spikes.",
+        ),
+        estimated_minutes_saved=35.0,
+        exit_codes=(137,),
+    ),
+    ClassificationRule(
+        rule_id="infra_disk_full",
+        category=FailureCategory.INFRASTRUCTURE,
+        subcategory="disk_exhaustion",
+        root_cause="CI runner ran out of disk space (ENOSPC)",
+        summary_template="Build failed because the CI runner filesystem ran out of free disk space.",
+        patterns=_rx(
+            r"No space left on device",
+            r"\bENOSPC\b",
+            r"System\.IO\.IOException:.*not enough space on the disk",
+        ),
+        priority=97,
+        confidence=0.98,
+        retry_safe=True,
+        retry_reason="Ephemeral runner disk exhaustion; retrying on a fresh runner often succeeds, though cleanup is recommended.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Add a pre-build disk cleanup step (prune unused Docker images, SDK caches, or /usr/share/dotnet on GitHub runners).",
+            "Retry the job on a clean runner or upgrade to a larger runner volume.",
+        ),
+        estimated_minutes_saved=25.0,
+    ),
+    ClassificationRule(
+        rule_id="infra_runner_lost",
+        category=FailureCategory.INFRASTRUCTURE,
+        subcategory="runner_connection_lost",
+        root_cause="CI runner disconnected or preempted mid-execution",
+        summary_template="The CI execution agent lost communication with the control plane or was shut down/preempted.",
+        patterns=_rx(
+            r"The runner has received a shutdown signal",
+            r"lost communication with the server",
+            r"Job was canceled because.*runner",
+            r"ERROR: Job failed \(system failure\)",
+            r"Agent was offline|ChannelClosedException",
+        ),
+        priority=96,
+        confidence=0.96,
+        retry_safe=True,
+        retry_reason="Spot/ephemeral runner interruption; completely unrelated to commit changes.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Retry the workflow job safely.",
+            "If using Spot/Preemptible CI runners, enable automatic retry-on-system-failure in pipeline config.",
+        ),
+        estimated_minutes_saved=20.0,
+    ),
+    ClassificationRule(
+        rule_id="infra_network_transient",
+        category=FailureCategory.INFRASTRUCTURE,
+        subcategory="network_transient",
+        root_cause="Transient network error (DNS, TLS, connection reset, or upstream 502/503/504)",
+        summary_template="An external HTTP or network request failed with a transient connection, DNS, or upstream gateway error.",
+        patterns=_rx(
+            r"\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ESOCKETTIMEDOUT)\b",
+            r"Temporary failure in name resolution",
+            r"Could not resolve host:",
+            r"Connection reset by peer",
+            r"Remote end closed connection without response",
+            r"HTTP Error 50[234]:|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout",
+            r"curl:\s*\((?:6|7|28|35|56)\)",
+        ),
+        priority=84,
+        confidence=0.89,
+        retry_safe=True,
+        retry_reason="Transient network/DNS hiccup; safe to retry without code changes.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Retry the failed stage.",
+            "Add retry/backoff flags to network calls (e.g. curl --retry 3) and cache downloaded artifacts.",
+        ),
+        estimated_minutes_saved=20.0,
+    ),
+    ClassificationRule(
+        rule_id="infra_k8s_deploy_failure",
+        category=FailureCategory.INFRASTRUCTURE,
+        subcategory="kubernetes_deployment",
+        root_cause="Kubernetes rollout / pod scheduling failure",
+        summary_template="Deployment failed during Kubernetes rollout due to image pull error, crash loop, or pod eviction.",
+        patterns=_rx(
+            r"ImagePullBackOff|ErrImagePull|CrashLoopBackOff|CreateContainerConfigError",
+            r"error: deployment \".*\" exceeded its progress deadline",
+            r"FailedScheduling.*Insufficient (?:cpu|memory)",
+        ),
+        priority=92,
+        confidence=0.93,
+        retry_safe=False,
+        retry_reason="Inspect pod events/logs before retrying deployment.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Run `kubectl describe pod` and `kubectl logs --previous` on the failing workload.",
+            "Verify image tag exists in the target registry and cluster has sufficient node capacity.",
+        ),
+        estimated_minutes_saved=30.0,
+    ),
+    ClassificationRule(
+        rule_id="infra_cloud_quota_throttle",
+        category=FailureCategory.INFRASTRUCTURE,
+        subcategory="cloud_api_throttle_quota",
+        root_cause="Cloud provider API throttling or quota limit exceeded (AWS / GCP / Azure)",
+        summary_template="Cloud CLI/SDK deployment failed because an AWS, GCP, or Azure API throttled requests or hit a resource quota.",
+        patterns=_rx(
+            r"ThrottlingException|RequestLimitExceeded|TooManyRequestsException|Rate exceeded",
+            r"Quota exceeded for quota metric|RESOURCE_EXHAUSTED|LimitExceededException",
+            r"QuotaExceeded|Operation could not be completed as it results in exceeding approved",
+        ),
+        priority=94,
+        confidence=0.94,
+        retry_safe=True,
+        retry_reason="Cloud API throttling is transient; quota limits require cleanup or quota increase before retry.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Retry after exponential backoff if this is a transient ThrottlingException.",
+            "Prune orphaned preview stacks/ephemeral environments or request a service quota increase.",
+        ),
+        estimated_minutes_saved=28.0,
+    ),
+    ClassificationRule(
+        rule_id="infra_git_checkout_error",
+        category=FailureCategory.INFRASTRUCTURE,
+        subcategory="git_transport_error",
+        root_cause="Git clone/fetch failed due to remote transport or shallow-fetch error",
+        summary_template="CI checkout step failed to fetch commits/submodules from the remote Git host.",
+        patterns=_rx(
+            r"fatal:\s*(?:unable to access|early EOF|the remote end hung up unexpectedly|RPC failed; HTTP 5\d\d)",
+            r"error: RPC failed; curl \d+",
+            r"fatal: Could not read from remote repository",
+        ),
+        priority=91,
+        confidence=0.92,
+        retry_safe=True,
+        retry_reason="Usually a transient Git host network drop (unless SSH/submodule permissions changed).",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Retry the job; if using large repositories, configure shallow clone (`fetch-depth: 1`).",
+            "Verify submodule repository access tokens if `Could not read from remote repository` persists.",
+        ),
+        estimated_minutes_saved=18.0,
+    ),
+    # ========================
+    # 2. FLAKY TESTS & TEST INFRASTRUCTURE
+    # ========================
+    ClassificationRule(
+        rule_id="flaky_e2e_browser_timeout",
+        category=FailureCategory.FLAKY_TEST,
+        subcategory="e2e_ui_timeout",
+        root_cause="End-to-end browser test timed out waiting for UI selector or network response",
+        summary_template="A Playwright, Cypress, or Selenium test exceeded its wait timeout — a classic timing/flaky-test pattern.",
+        patterns=_rx(
+            r"Timeout \d+ms exceeded.{0,220}waiting for (?:locator|selector|navigation|event)",
+            r"locator\.\w+:\s*Timeout \d+ms exceeded",
+            r"CypressError:\s*Timed out retrying after \d+ms",
+            r"selenium\.common\.exceptions\.TimeoutException",
+            r"Timed out waiting for element|ElementNotInteractableException|StaleElementReferenceException",
+        ),
+        priority=93,
+        confidence=0.92,
+        retry_safe=True,
+        retry_reason="UI timing flakiness is common in CI; retry once and inspect trace/screenshot if it repeats.",
+        owner_team="QA / Test Infra",
+        suggested_actions=(
+            "Retry the E2E test job to confirm whether this is an intermittent timing flake.",
+            "Replace fixed waits with explicit API/state assertions and attach Playwright/Cypress trace artifacts.",
+            "Quarantine the test if its 14-day flakiness score exceeds 15%.",
+        ),
+        estimated_minutes_saved=28.0,
+    ),
+    ClassificationRule(
+        rule_id="flaky_test_timeout",
+        category=FailureCategory.FLAKY_TEST,
+        subcategory="test_timeout",
+        root_cause="Test suite or test case exceeded execution timeout",
+        summary_template="One or more tests hung or ran slower than the configured timeout threshold under CI load.",
+        patterns=_rx(
+            r"Exceeded timeout of \d+\s*m?s for a test",
+            r"Async callback was not invoked within the \d+\s*ms timeout",
+            r"pytest-timeout|Failed: Timeout >\d+\.\d+s",
+            r"panic: test timed out after \d+",
+            r"ReadTimeout|ConnectTimeoutError|TimeoutError:\s*",
+        ),
+        priority=88,
+        confidence=0.87,
+        retry_safe=True,
+        retry_reason="Often caused by noisy-neighbor CI CPU contention or slow test container startup.",
+        owner_team="QA / Test Infra",
+        suggested_actions=(
+            "Retry the test stage to verify reproducibility.",
+            "Check for unclosed sockets/DB pools or missing timeouts on mocked HTTP calls.",
+            "Review recent commits touching the timed-out test if failure persists across 2 consecutive runs.",
+        ),
+        estimated_minutes_saved=25.0,
+    ),
+    ClassificationRule(
+        rule_id="flaky_port_or_db_lock",
+        category=FailureCategory.FLAKY_TEST,
+        subcategory="concurrency_contention",
+        root_cause="Test concurrency contention (port collision, DB lock, or deadlock)",
+        summary_template="Parallel test execution collided on a shared TCP port, SQLite/Postgres lock, or resource race.",
+        patterns=_rx(
+            r"EADDRINUSE|Address already in use",
+            r"database is locked|deadlock detected|could not serialize access due to concurrent",
+            r"Lock wait timeout exceeded",
+            r"WARNING: DATA RACE",
+        ),
+        priority=91,
+        confidence=0.93,
+        retry_safe=True,
+        retry_reason="Intermittent concurrency/port collision in parallel test runners.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Retry the job to unblock the PR immediately.",
+            "Bind ephemeral ports (`port=0`) and isolate per-worker test schemas/databases.",
+        ),
+        estimated_minutes_saved=30.0,
+    ),
+    ClassificationRule(
+        rule_id="flaky_service_connection_refused",
+        category=FailureCategory.FLAKY_TEST,
+        subcategory="service_not_ready",
+        root_cause="Integration test service dependency not ready (Connection Refused)",
+        summary_template="Tests attempted to connect to a local sidecar/container (Postgres, Redis, API) before it finished booting.",
+        patterns=_rx(
+            r"(?:ECONNREFUSED|ConnectionRefusedError|connection refused).*(?:5432|6379|3306|27017|8000|8080|9200|localhost|127\.0\.0\.1)",
+            r"could not connect to server: Connection refused",
+            r"psycopg.*OperationalError:.*connection to server.*failed",
+            r"redis\.exceptions\.ConnectionError",
+        ),
+        priority=90,
+        confidence=0.91,
+        retry_safe=True,
+        retry_reason="Sidecar container readiness race; safe to retry and add a healthcheck wait.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Retry the job to confirm startup race condition.",
+            "Add healthchecks (`pg_isready` / `redis-cli ping`) to CI service containers before running tests.",
+        ),
+        estimated_minutes_saved=25.0,
+    ),
+    # ========================
+    # 3. DEPENDENCY & PACKAGE MANAGEMENT
+    # ========================
+    ClassificationRule(
+        rule_id="dep_npm_resolution",
+        category=FailureCategory.DEPENDENCY,
+        subcategory="npm_package_error",
+        root_cause="Node/npm dependency resolution or lockfile integrity failure",
+        summary_template="npm/yarn/pnpm could not resolve dependency tree, encountered a peer-dependency conflict, or found a corrupted package.",
+        patterns=_rx(
+            r"npm (?:ERR!|error) code (?:ERESOLVE|EINTEGRITY|E404|ETARGET|EUSAGE)",
+            r"Could not resolve dependency:|Conflicting peer dependency:",
+            r"ERR_PNPM_OUTDATED_LOCKFILE|Your lockfile needs to be updated",
+            r"YN0028:.*The lockfile would have been modified",
+        ),
+        priority=94,
+        confidence=0.95,
+        retry_safe=False,
+        retry_reason="Deterministic package/lockfile mismatch; retrying won't fix without updating lockfile.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Run `npm install` (or `pnpm install` / `yarn install`) locally and commit the updated lockfile.",
+            "Resolve the peer dependency version conflict reported in the log instead of blindly bypassing.",
+        ),
+        estimated_minutes_saved=20.0,
+    ),
+    ClassificationRule(
+        rule_id="dep_python_resolution",
+        category=FailureCategory.DEPENDENCY,
+        subcategory="python_package_error",
+        root_cause="Python package resolution or wheel build failure",
+        summary_template="pip/uv/poetry failed to find a compatible package version or compile a native C/Rust extension.",
+        patterns=_rx(
+            r"ResolutionImpossible|Cannot install .* because these package versions have conflicting dependencies",
+            r"ERROR: No matching distribution found for",
+            r"ERROR: Could not build wheels for",
+            r"Because .* depends on .* version solving failed",
+        ),
+        priority=94,
+        confidence=0.95,
+        retry_safe=False,
+        retry_reason="Dependency version conflict or missing build toolchain on CI image.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Pin compatible dependency constraints in `pyproject.toml` or `requirements.txt`.",
+            "If compiling a native wheel failed, verify Python version matches available binary wheels or install required build headers.",
+        ),
+        estimated_minutes_saved=22.0,
+    ),
+    ClassificationRule(
+        rule_id="dep_jvm_or_go_rust",
+        category=FailureCategory.DEPENDENCY,
+        subcategory="artifact_resolution",
+        root_cause="Maven/Gradle/Go/Cargo artifact resolution failure",
+        summary_template="Build tool could not download or verify a required library artifact from upstream repository.",
+        patterns=_rx(
+            r"Could not resolve dependencies for project|Could not find artifact",
+            r"FAILURE: Build failed with an exception.*Could not resolve all files",
+            r"go: .*: checksum mismatch|verifying .*: checksum mismatch",
+            r"error: failed to select a version for the requirement",
+        ),
+        priority=90,
+        confidence=0.91,
+        retry_safe=False,
+        retry_reason="Artifact missing, private registry credentials required, or checksum mismatch.",
+        owner_team="Build / Release",
+        suggested_actions=(
+            "Verify the dependency version exists in Maven Central / Go proxy / private Artifactory.",
+            "Confirm CI has valid credentials for private package registries.",
+        ),
+        estimated_minutes_saved=22.0,
+    ),
+    ClassificationRule(
+        rule_id="dep_ruby_php_dotnet_swift",
+        category=FailureCategory.DEPENDENCY,
+        subcategory="package_manager_error",
+        root_cause="Bundler / Composer / NuGet / SwiftPM dependency resolution failure",
+        summary_template="Language package manager failed to resolve or restore dependencies in CI.",
+        patterns=_rx(
+            r"Bundler::VersionConflict|Could not find compatible versions|Your bundle is locked to",
+            r"Your requirements could not be resolved to an installable set of packages|composer\.lock",
+            r"error NU1[0-9]{3}:|Unable to find package .*\. No packages exist with this id",
+            r"Dependencies could not be resolved because.*Package\.resolved",
+        ),
+        priority=91,
+        confidence=0.93,
+        retry_safe=False,
+        retry_reason="Lockfile or dependency constraint mismatch requires a commit update.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Run package lockfile update locally (`bundle install`, `composer update`, `dotnet restore`, or `swift package resolve`).",
+            "Verify private NuGet/Gem/Packagist feed credentials in CI secrets.",
+        ),
+        estimated_minutes_saved=20.0,
+    ),
+    # ========================
+    # 4. CONFIGURATION, AUTH & SECRETS
+    # ========================
+    ClassificationRule(
+        rule_id="config_auth_forbidden",
+        category=FailureCategory.CONFIGURATION,
+        subcategory="authentication_authorization",
+        root_cause="Authentication or authorization failure (401 / 403 / expired token)",
+        summary_template="A CI step failed due to missing, expired, or insufficiently scoped credentials/tokens.",
+        patterns=_rx(
+            r"\b(?:401 Unauthorized|403 Forbidden|Resource not accessible by integration)\b",
+            r"Bad credentials|InvalidAccessKeyId|ExpiredToken|AccessDeniedException",
+            r"Permission denied \(publickey\)|Authentication failed for 'https?://",
+            r"Error: Input required and not supplied:",
+            r"npm (?:ERR!|error) code E401|npm (?:ERR!|error) code E403",
+        ),
+        priority=93,
+        confidence=0.94,
+        retry_safe=False,
+        retry_reason="Credential or permission issue persists until secret/RBAC scope is updated.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Check whether the CI secret/token expired or was rotated (GitHub/GitLab Secrets, OIDC role, NPM_TOKEN, AWS credentials).",
+            "For fork PRs, remember repository secrets are intentionally withheld by GitHub Actions.",
+            "Grant the minimal required `permissions:` block in the workflow YAML.",
+        ),
+        estimated_minutes_saved=26.0,
+    ),
+    ClassificationRule(
+        rule_id="config_missing_env_or_file",
+        category=FailureCategory.CONFIGURATION,
+        subcategory="missing_env_or_config",
+        root_cause="Missing required environment variable or configuration file",
+        summary_template="Application or build script exited because a required environment variable or config file was unset.",
+        patterns=_rx(
+            r"(?:Missing required environment variable|Environment variable .* is not set|KeyError:\s*['\"][A-Z0-9_]{3,}['\"])",
+            r"ValidationError:.*Field required",
+            r"YAML(?:\s+syntax)?\s+error|invalid workflow file|yaml\.scanner\.ScannerError",
+        ),
+        priority=89,
+        confidence=0.90,
+        retry_safe=False,
+        retry_reason="Configuration error must be fixed in workflow/env settings before re-running.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Verify required environment variables are defined in the CI environment or repository secrets.",
+            "Validate YAML/JSON configuration syntax locally before pushing.",
+        ),
+        estimated_minutes_saved=20.0,
+    ),
+    ClassificationRule(
+        rule_id="config_terraform_iac",
+        category=FailureCategory.CONFIGURATION,
+        subcategory="terraform_iac_error",
+        root_cause="Terraform / OpenTofu state lock or IaC plan/apply error",
+        summary_template="Infrastructure-as-code pipeline failed on Terraform state locking, provider config, or invalid resource syntax.",
+        patterns=_rx(
+            r"Error acquiring the state lock|ConditionalCheckFailedException.*Lock Info:",
+            r"Error: Unsupported argument|Error: Invalid reference|Error: Missing required argument",
+            r"Error: Failed to query available provider packages|terraform init.*failed",
+        ),
+        priority=93,
+        confidence=0.94,
+        retry_safe=True,
+        retry_reason="State lock conflicts resolve once concurrent apply finishes; syntax/argument errors require a fix.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "If blocked by a state lock, verify no other apply is active before running `terraform force-unlock <LOCK_ID>`.",
+            "Run `terraform validate` and `terraform plan` locally to inspect resource diffs.",
+        ),
+        estimated_minutes_saved=26.0,
+    ),
+    ClassificationRule(
+        rule_id="config_helm_dockerfile",
+        category=FailureCategory.CONFIGURATION,
+        subcategory="container_or_helm_config",
+        root_cause="Dockerfile build syntax or Helm chart template failure",
+        summary_template="Container image build or Helm chart rendering failed due to missing COPY source, invalid Dockerfile instruction, or chart template error.",
+        patterns=_rx(
+            r"failed to solve:.*(?:not found|no such file or directory)|COPY failed: file not found",
+            r"Error: UPGRADE FAILED:|Error: INSTALLATION FAILED:|helm.*template:.*nil pointer evaluating",
+            r"dockerfile parse error",
+        ),
+        priority=91,
+        confidence=0.93,
+        retry_safe=False,
+        retry_reason="Deterministic Dockerfile or Helm values/template bug.",
+        owner_team="Platform / SRE",
+        suggested_actions=(
+            "Verify `.dockerignore` and COPY source paths relative to the Docker build context.",
+            "Run `helm template . --debug` locally to pinpoint the missing value key.",
+        ),
+        estimated_minutes_saved=22.0,
+    ),
+    # ========================
+    # 5. SECURITY GATES
+    # ========================
+    ClassificationRule(
+        rule_id="security_secret_or_vuln_gate",
+        category=FailureCategory.SECURITY,
+        subcategory="security_policy_violation",
+        root_cause="Security scanner blocked build (leaked secret or critical CVE)",
+        summary_template="A security policy gate (Gitleaks, Trivy, Snyk, Semgrep, npm audit) detected a vulnerability or hardcoded secret.",
+        patterns=_rx(
+            r"leaks found:\s*[1-9]|gitleaks.*detected",
+            r"Total:\s*[1-9]\d*\s*\(.*CRITICAL|HIGH:\s*[1-9]",
+            r"found \d+ (?:high|critical) severity vulnerabilit",
+            r"trivy.*FAILED|snyk.*vulnerabilities found|CodeQL.*error",
+        ),
+        priority=95,
+        confidence=0.94,
+        retry_safe=False,
+        retry_reason="Intentional security policy block; requires remediation or explicit waiver.",
+        owner_team="Security / AppSec",
+        suggested_actions=(
+            "If a secret was committed, revoke/rotate it immediately and purge it from Git history.",
+            "Upgrade the flagged vulnerable dependency or document an approved security waiver.",
+        ),
+        estimated_minutes_saved=25.0,
+    ),
+    # ========================
+    # 6. CODE DEFECTS (Deterministic Failures — Do NOT Blindly Retry)
+    # ========================
+    ClassificationRule(
+        rule_id="code_typescript_compile",
+        category=FailureCategory.CODE_DEFECT,
+        subcategory="type_check_error",
+        root_cause="TypeScript compilation / type-checking error",
+        summary_template="TypeScript compiler (`tsc`) rejected one or more type mismatches or missing symbols in the commit.",
+        patterns=_rx(
+            r"\berror TS\d{4}:",
+            r"Type '.*' is not assignable to type '.*'",
+            r"Property '.*' does not exist on type '.*'",
+        ),
+        priority=93,
+        confidence=0.97,
+        retry_safe=False,
+        retry_reason="Deterministic compile-time type error in source code.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Run `npx tsc --noEmit` locally to reproduce and fix the reported type errors.",
+            "Verify shared interface/DTO changes are reflected across all callers.",
+        ),
+        estimated_minutes_saved=15.0,
+    ),
+    ClassificationRule(
+        rule_id="code_python_syntax_import",
+        category=FailureCategory.CODE_DEFECT,
+        subcategory="import_or_syntax_error",
+        root_cause="Python SyntaxError, ImportError, or ModuleNotFoundError",
+        summary_template="Python failed during module import or syntax parsing before tests could complete.",
+        patterns=_rx(
+            r"\b(?:SyntaxError|IndentationError|ModuleNotFoundError|ImportError):",
+            r"ERROR collecting .*\.py",
+        ),
+        priority=92,
+        confidence=0.96,
+        retry_safe=False,
+        retry_reason="Deterministic Python syntax or missing import/dependency in code.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Fix the syntax or import path indicated in the traceback.",
+            "If `ModuleNotFoundError` points to a third-party package, ensure it is declared in `pyproject.toml`/`requirements.txt`.",
+        ),
+        estimated_minutes_saved=15.0,
+    ),
+    ClassificationRule(
+        rule_id="code_lint_format",
+        category=FailureCategory.CODE_DEFECT,
+        subcategory="lint_format_violation",
+        root_cause="Linter or code formatter check failed",
+        summary_template="Static style/lint checks (ESLint, Ruff, Black, Flake8, Prettier, golangci-lint) failed on modified files.",
+        patterns=_rx(
+            r"would reformat \d+ file|All done!.*\d+ file.*would be reformatted",
+            r"Found \d+ error(?:s)?\..*ruff|eslint.*problems? \(\d+ errors?",
+            r"Code style issues found in the above file|Forgot to run Prettier",
+            r"golangci-lint.*issues?",
+        ),
+        priority=91,
+        confidence=0.95,
+        retry_safe=False,
+        retry_reason="Deterministic lint/format failure; auto-fix locally and push.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Run your repo formatter/linter auto-fix (`ruff check --fix`, `black .`, `npx eslint --fix`, or `npx prettier --write .`).",
+            "Consider enabling pre-commit hooks to catch formatting issues before CI.",
+        ),
+        estimated_minutes_saved=12.0,
+    ),
+    ClassificationRule(
+        rule_id="code_sql_migration",
+        category=FailureCategory.CODE_DEFECT,
+        subcategory="database_migration_error",
+        root_cause="Database schema migration or SQL query error",
+        summary_template="Database migration or query execution failed due to SQL syntax, missing column/table, or constraint violation.",
+        patterns=_rx(
+            r"relation \".*\" does not exist|column \".*\" of relation \".*\" does not exist",
+            r"alembic\.util\.exc\.CommandError|Multiple head revisions are present",
+            r"Flyway.*Migration .* failed|Liquibase.*Migration failed",
+            r"IntegrityError:|UniqueViolation|ForeignKeyViolation|SQLSyntaxErrorException",
+        ),
+        priority=92,
+        confidence=0.94,
+        retry_safe=False,
+        retry_reason="Schema/SQL mismatch in migration or test fixture.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Inspect the failing migration script and run migrations against a clean local database.",
+            "If Alembic reported multiple heads, run `alembic merge heads` and re-verify upgrade/downgrade paths.",
+        ),
+        estimated_minutes_saved=25.0,
+    ),
+    ClassificationRule(
+        rule_id="code_compile_go_rust_java",
+        category=FailureCategory.CODE_DEFECT,
+        subcategory="compilation_error",
+        root_cause="Source compilation failed (Go / Rust / Java / C# / Swift / C++)",
+        summary_template="The compiler rejected source code due to syntax, type, or symbol resolution errors.",
+        patterns=_rx(
+            r"error\[E\d{4}\]:",  # Rust
+            r"COMPILATION ERROR|cannot find symbol",  # Java
+            r"# [a-z0-9_./-]+\n.*:\d+:\d+: undefined:|cannot use .* as .* in",  # Go
+            r"error CS\d{4}:|error MSB\d{4}:",  # C# / .NET MSBuild
+            r"\.swift:\d+:\d+: error:|xcodebuild.*BUILD FAILED",  # Swift / Xcode
+            r"error: expected .* before|fatal error: .* No such file or directory",  # C/C++
+        ),
+        priority=90,
+        confidence=0.94,
+        retry_safe=False,
+        retry_reason="Deterministic compilation error in code.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Run the local build command (`go test ./...`, `cargo check`, `dotnet build`, `swift build`, or `mvn test-compile`) to fix compiler errors.",
+        ),
+        estimated_minutes_saved=16.0,
+    ),
+    ClassificationRule(
+        rule_id="code_frontend_bundler",
+        category=FailureCategory.CODE_DEFECT,
+        subcategory="frontend_bundle_error",
+        root_cause="Frontend bundler failed (Next.js / Vite / Webpack / Rollup)",
+        summary_template="Production asset bundling failed due to a missing module import, invalid syntax, or SSR/client boundary error.",
+        patterns=_rx(
+            r"Module not found:\s*(?:Error:\s*)?Can't resolve",
+            r"\[vite\]: Rollup failed to resolve import|Build failed with \d+ error",
+            r"Failed to compile\.|Next\.js build worker exited with code:",
+        ),
+        priority=91,
+        confidence=0.94,
+        retry_safe=False,
+        retry_reason="Deterministic import or bundler error in frontend code.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Run `npm run build` locally to reproduce the exact unresolved import or SSR boundary error.",
+            "Check case-sensitivity of file imports (Linux CI runners are case-sensitive unlike macOS/Windows).",
+        ),
+        estimated_minutes_saved=18.0,
+    ),
+    ClassificationRule(
+        rule_id="code_snapshot_mismatch",
+        category=FailureCategory.CODE_DEFECT,
+        subcategory="snapshot_test_mismatch",
+        root_cause="UI / Jest / Vitest snapshot test mismatch",
+        summary_template="Snapshot assertion failed because rendered component output diverged from the committed snapshot.",
+        patterns=_rx(
+            r"Snapshot summary|1 snapshot failed|\d+ snapshots? failed|Received value does not match stored snapshot",
+            r"Obsolete snapshots? found",
+        ),
+        priority=89,
+        confidence=0.93,
+        retry_safe=False,
+        retry_reason="UI output changed relative to stored snapshot; update or revert intentionally.",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Review the snapshot diff to verify the UI change is intentional.",
+            "Run `npx jest -u` (or `npx vitest -u`) and commit updated snapshots if expected.",
+        ),
+        estimated_minutes_saved=12.0,
+    ),
+    ClassificationRule(
+        rule_id="code_test_assertion",
+        category=FailureCategory.CODE_DEFECT,
+        subcategory="test_assertion_failure",
+        root_cause="Unit/integration test assertion failed",
+        summary_template="Automated test assertions failed with an actual vs. expected mismatch or unhandled application exception.",
+        patterns=_rx(
+            r"\bAssertionError\b",
+            r"Expected:.*\n.*Received:|expect\(received\)\.",
+            r"assert\s+.+\s*==\s*.+|E\s+assert\s+",
+            r"org\.opentest4j\.AssertionFailedError|junit\.framework\.AssertionFailedError",
+            r"\b(?:TypeError|AttributeError|ValueError|ZeroDivisionError|NullPointerException|ReferenceError|IndexError):",
+            r"FAILED\s+[^\s]+::[^\s]+",
+            r"---\s+FAIL:\s+[A-Za-z0-9_./-]+",
+        ),
+        priority=78,
+        confidence=0.86,
+        retry_safe=False,
+        retry_reason="Apparent test regression or unhandled runtime exception in code (unless history indicates flakiness).",
+        owner_team="Application Dev",
+        suggested_actions=(
+            "Reproduce the failing test(s) locally against this commit.",
+            "Check recent diff touching the failing module or test assertions.",
+            "Review extracted stack trace lines below for exact file and line number.",
+        ),
+        estimated_minutes_saved=18.0,
+    ),
+)

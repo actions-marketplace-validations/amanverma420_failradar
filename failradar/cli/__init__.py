@@ -1,0 +1,1 @@
+"""FailRadar Developer CLI."""

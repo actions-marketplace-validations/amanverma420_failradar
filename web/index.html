@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FailRadar — Universal CI/CD Failure Intelligence & Auto-Triage</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="toast-container"></div>
+
+  <!-- ======================== PUBLIC LANDING VIEW ======================== -->
+  <div id="landing-view" class="view">
+    <header class="top-nav">
+      <div class="nav-inner">
+        <div class="brand" onclick="window.scrollTo({top:0,behavior:'smooth'})">
+          <span class="brand-mark">FR</span>
+          <span class="brand-name">FailRadar</span>
+          <span class="badge badge-indigo">Open-Core</span>
+        </div>
+        <nav class="nav-links">
+          <a href="#sandbox">Live Analyzer</a>
+          <a href="#roi">ROI Calculator</a>
+          <a href="#pricing">Pricing</a>
+          <a href="/docs" target="_blank">API Docs</a>
+        </nav>
+        <div class="nav-actions">
+          <button class="btn btn-ghost" onclick="openAuthModal('login')">Sign In</button>
+          <button class="btn btn-secondary" onclick="loginDemo()">Try Live Demo</button>
+          <button class="btn btn-primary" onclick="openAuthModal('register')">Start Free</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="hero-pill">Universal CI/CD Intelligence · GitHub Actions · GitLab CI · Jenkins</div>
+      <h1>Know <span class="gradient-text">why your CI failed</span> in 2 seconds — not 40 minutes.</h1>
+      <p class="hero-sub">
+        FailRadar sits between your CI/CD pipelines and developers. It fingerprints build logs, separates
+        <strong>infra outages &amp; flaky tests</strong> from real code regressions, tells you if retrying is safe,
+        and posts root-cause triage directly on Pull Requests.
+      </p>
+      <div class="hero-cta">
+        <button class="btn btn-primary btn-lg" onclick="loginDemo()">Launch Pre-Seeded Demo Dashboard →</button>
+        <button class="btn btn-secondary btn-lg" onclick="openAuthModal('register')">Create Free Workspace</button>
+        <a class="btn btn-ghost btn-lg" href="#sandbox">Test With a Log Below</a>
+      </div>
+      <div class="hero-metrics">
+        <div class="metric-chip"><strong>30+</strong><span>Deterministic CI Failure Rules</span></div>
+        <div class="metric-chip"><strong>&lt;50ms</strong><span>Log Fingerprint &amp; Triage</span></div>
+        <div class="metric-chip"><strong>Zero Lock-In</strong><span>Apache-2.0 Core + CLI + Action</span></div>
+        <div class="metric-chip"><strong>20x ROI</strong><span>Avg. $49/mo vs $1,000+ Eng Time</span></div>
+      </div>
+    </section>
+
+    <!-- Interactive Public Sandbox -->
+    <section id="sandbox" class="section">
+      <div class="section-head">
+        <span class="eyebrow">TRY IT LIVE — NO SIGNUP REQUIRED</span>
+        <h2>Paste any broken CI log and watch FailRadar triage it</h2>
+        <p>Click a real-world failure preset or paste raw logs from GitHub Actions, GitLab CI, Jenkins, pytest, Jest, or Docker.</p>
+      </div>
+      <div class="sandbox-grid">
+        <div class="card">
+          <div class="card-header">
+            <h3>Raw CI Build Log</h3>
+            <span class="muted small">Deterministic engine · No data stored</span>
+          </div>
+          <div id="sandbox-presets" class="preset-pills"></div>
+          <textarea id="sandbox-log-input" class="code-textarea" rows="12" placeholder="Paste raw CI failure log here..."></textarea>
+          <div class="sandbox-actions">
+            <input id="sandbox-job-name" class="input" value="ci-build" placeholder="Job name" style="max-width: 180px;" />
+            <button class="btn btn-primary" onclick="runPublicSandbox()">Analyze Failure Now</button>
+          </div>
+        </div>
+
+        <div class="card" id="sandbox-result-card">
+          <div class="card-header">
+            <h3>FailRadar Diagnosis</h3>
+            <span id="sandbox-fp-badge" class="mono muted small">Ready</span>
+          </div>
+          <div id="sandbox-result-body" class="empty-state">
+            Select a sample log or paste your own build output and click <strong>Analyze Failure Now</strong>.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ROI Calculator -->
+    <section id="roi" class="section">
+      <div class="section-head">
+        <span class="eyebrow">WHY ENGINEERING LEADERS BUY FAILRADAR</span>
+        <h2>Calculate how much broken CI costs your team</h2>
+      </div>
+      <div class="card roi-card">
+        <div class="roi-controls">
+          <div class="slider-group">
+            <div class="slider-label"><span>Software Engineers</span><strong id="roi-devs-val">25</strong></div>
+            <input type="range" id="roi-devs" min="3" max="500" value="25" oninput="updateRoiCalc()" />
+          </div>
+          <div class="slider-group">
+            <div class="slider-label"><span>Failed CI Builds / Dev / Week</span><strong id="roi-fails-val">4</strong></div>
+            <input type="range" id="roi-fails" min="1" max="15" value="4" oninput="updateRoiCalc()" />
+          </div>
+          <div class="slider-group">
+            <div class="slider-label"><span>Avg. Engineer Hourly Cost (USD)</span><strong id="roi-rate-val">$95</strong></div>
+            <input type="range" id="roi-rate" min="35" max="200" value="95" step="5" oninput="updateRoiCalc()" />
+          </div>
+        </div>
+        <div class="roi-outputs">
+          <div class="roi-stat">
+            <span class="muted">Wasted Triage Time Reclaimed / Month</span>
+            <strong id="roi-hours-saved" class="accent-emerald">117 hrs</strong>
+          </div>
+          <div class="roi-stat">
+            <span class="muted">Estimated Monthly Engineering Savings</span>
+            <strong id="roi-usd-saved" class="accent-indigo">$11,115 / mo</strong>
+          </div>
+          <div class="roi-stat">
+            <span class="muted">Recommended FailRadar Plan</span>
+            <strong id="roi-plan-rec">Pro ($49/mo) · 227x ROI</strong>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pricing -->
+    <section id="pricing" class="section">
+      <div class="section-head">
+        <span class="eyebrow">OPEN-CORE TO ENTERPRISE PRICING</span>
+        <h2>Start free in 2 minutes. Scale across every repo.</h2>
+        <p>Open-source CLI &amp; GitHub Action are free forever. Pay only when your organization needs cross-repo intelligence, history, alerts, and governance.</p>
+      </div>
+      <div id="landing-pricing-grid" class="pricing-grid"></div>
+    </section>
+
+    <footer class="footer">
+      <div class="footer-inner">
+        <div>
+          <strong>FailRadar</strong> · Universal CI/CD Failure Intelligence Platform
+        </div>
+        <div class="muted small">
+          Demo credentials: <code>demo@failradar.dev</code> / <code>demo123456</code> · <a href="/docs" target="_blank">OpenAPI Docs</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ======================== AUTHENTICATED SAAS DASHBOARD ======================== -->
+  <div id="app-view" class="view hidden">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <span class="brand-mark">FR</span>
+          <span class="brand-name">FailRadar</span>
+        </div>
+        <div class="org-pill">
+          <div id="sidebar-org-name" class="org-name">Acme Cloud Corp</div>
+          <div class="org-meta">
+            <span id="sidebar-plan-badge" class="badge badge-indigo">PRO</span>
+            <span id="sidebar-org-slug" class="mono muted small">acme-cloud</span>
+          </div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button class="nav-item active" data-tab="overview" onclick="switchTab('overview')">Overview &amp; ROI</button>
+        <button class="nav-item" data-tab="failures" onclick="switchTab('failures')">CI Failures</button>
+        <button class="nav-item" data-tab="clusters" onclick="switchTab('clusters')">Clusters &amp; Flaky Tests</button>
+        <button class="nav-item" data-tab="analyzer" onclick="switchTab('analyzer')">Analyze &amp; Ingest Log</button>
+        <button class="nav-item" data-tab="rules" onclick="switchTab('rules')">Custom Rules</button>
+        <button class="nav-item" data-tab="integrations" onclick="switchTab('integrations')">Integrations &amp; Alerts</button>
+        <button class="nav-item" data-tab="apikeys" onclick="switchTab('apikeys')">API Keys</button>
+        <button class="nav-item" data-tab="billing" onclick="switchTab('billing')">Billing &amp; Plan</button>
+        <button class="nav-item" data-tab="audit" onclick="switchTab('audit')">Audit Log</button>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <div class="quota-box">
+          <div class="quota-row">
+            <span class="small muted">Monthly Analyses</span>
+            <span id="sidebar-quota-text" class="small mono">0 / 2,500</span>
+          </div>
+          <div class="progress-track">
+            <div id="sidebar-quota-bar" class="progress-fill" style="width: 10%"></div>
+          </div>
+        </div>
+        <div class="user-footer">
+          <div>
+            <div id="sidebar-user-name" class="small strong">User</div>
+            <div id="sidebar-user-email" class="tiny muted">email</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick="logout()">Sign Out</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <!-- TAB: OVERVIEW -->
+      <section id="tab-overview" class="tab-panel">
+        <div class="page-header">
+          <div>
+            <h1>CI/CD Failure Intelligence &amp; ROI</h1>
+            <p class="muted">Real-time classification, flakiness signals, and engineering time reclaimed across connected pipelines.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" onclick="openRoiDigestModal()">Export Executive ROI Digest</button>
+            <button class="btn btn-secondary" onclick="refreshAllDashboard()">Refresh</button>
+            <button class="btn btn-primary" onclick="switchTab('analyzer')">+ Ingest CI Log</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Failures Analyzed (30d)</span>
+            <strong id="kpi-total" class="kpi-value">0</strong>
+            <span id="kpi-confidence" class="kpi-sub muted">Avg confidence --</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Safe to Auto-Retry</span>
+            <strong id="kpi-retry-pct" class="kpi-value accent-emerald">0%</strong>
+            <span id="kpi-retry-count" class="kpi-sub muted">0 non-code failures</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Engineering Hours Saved</span>
+            <strong id="kpi-hours" class="kpi-value accent-indigo">0 hrs</strong>
+            <span id="kpi-flaky-sub" class="kpi-sub muted">0 flaky signals detected</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Estimated Monthly ROI</span>
+            <strong id="kpi-usd" class="kpi-value accent-amber">$0</strong>
+            <span id="kpi-rate-sub" class="kpi-sub muted">At $95/hr eng rate</span>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h3>14-Day Failure &amp; Retry-Safe Trend</h3>
+              <div class="legend">
+                <span><i class="dot dot-indigo"></i> Total</span>
+                <span><i class="dot dot-emerald"></i> Retry-Safe</span>
+              </div>
+            </div>
+            <div id="trend-chart" class="chart-container"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Root Cause Distribution</h3>
+              <span class="muted small">Last 30 days</span>
+            </div>
+            <div id="category-bars" class="bar-list"></div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h3>Top Recurring Failure Clusters</h3>
+              <button class="btn btn-ghost btn-sm" onclick="switchTab('clusters')">View all →</button>
+            </div>
+            <div id="overview-clusters"></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h3>Top Flaky Tests &amp; Noisy Repos</h3>
+              <span class="muted small">Quarantine candidates</span>
+            </div>
+            <div id="overview-flaky"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: FAILURES -->
+      <section id="tab-failures" class="tab-panel hidden">
+        <div class="page-header">
+          <div>
+            <h1>CI Build Failures</h1>
+            <p class="muted">Inspect root causes, highlighted log evidence, historical matches, and retry recommendations.</p>
+          </div>
+          <div class="filter-bar">
+            <input id="filter-search" class="input" placeholder="Search repo, job, root cause..." oninput="loadFailures()" />
+            <select id="filter-category" class="input" onchange="loadFailures()">
+              <option value="">All Categories</option>
+              <option value="infrastructure">Infrastructure</option>
+              <option value="flaky_test">Flaky Test</option>
+              <option value="dependency">Dependency</option>
+              <option value="configuration">Configuration</option>
+              <option value="code_defect">Code Defect</option>
+              <option value="security">Security</option>
+            </select>
+            <select id="filter-retry" class="input" onchange="loadFailures()">
+              <option value="">Any Retry Safety</option>
+              <option value="true">Safe to Retry</option>
+              <option value="false">Fix Required</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card table-card">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Repository / Job</th>
+                <th>Category</th>
+                <th>Root Cause</th>
+                <th>Confidence</th>
+                <th>Retry Safe?</th>
+                <th>Owner</th>
+                <th>When</th>
+              </tr>
+            </thead>
+            <tbody id="failures-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB: CLUSTERS -->
+      <section id="tab-clusters" class="tab-panel hidden">
+        <div class="page-header">
+          <div>
+            <h1>Failure Clusters &amp; Flaky Test Intelligence</h1>
+            <p class="muted">Identical failures across branches and repositories are deduplicated via deterministic fingerprinting.</p>
+          </div>
+        </div>
+        <div id="clusters-list" class="cluster-grid"></div>
+      </section>
+
+      <!-- TAB: ANALYZER -->
+      <section id="tab-analyzer" class="tab-panel hidden">
+        <div class="page-header">
+          <div>
+            <h1>Analyze &amp; Ingest CI Log</h1>
+            <p class="muted">Test FailRadar directly inside your workspace and persist findings into your failure knowledge base.</p>
+          </div>
+        </div>
+        <div class="sandbox-grid">
+          <div class="card">
+            <div class="card-header">
+              <h3>Submit Build Failure Log</h3>
+            </div>
+            <div id="dash-presets" class="preset-pills"></div>
+            <div class="form-row">
+              <div class="field">
+                <label>Repository</label>
+                <input id="ingest-repo" class="input" value="acme/payments-api" />
+              </div>
+              <div class="field">
+                <label>CI Provider</label>
+                <select id="ingest-provider" class="input">
+                  <option value="github_actions">GitHub Actions</option>
+                  <option value="gitlab_ci">GitLab CI</option>
+                  <option value="jenkins">Jenkins</option>
+                  <option value="generic">Generic CI</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label>Job Name</label>
+                <input id="ingest-job" class="input" value="ci-test" />
+              </div>
+              <div class="field">
+                <label>Branch</label>
+                <input id="ingest-branch" class="input" value="main" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Raw Console Log</label>
+              <textarea id="ingest-log" class="code-textarea" rows="11" placeholder="Paste build log..."></textarea>
+            </div>
+            <button class="btn btn-primary" onclick="submitOrgIngest()">Analyze &amp; Save to Workspace</button>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h3>Triage Output &amp; PR Bot Markdown</h3>
+            </div>
+            <div id="ingest-result" class="empty-state">Submit a log on the left to persist and triage it with your organization's historical data.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: CUSTOM RULES -->
+      <section id="tab-rules" class="tab-panel hidden">
+        <div class="page-header">
+          <div>
+            <h1>Custom Organization Classifier Rules</h1>
+            <p class="muted">Define regex rules for internal microservices, private registries, and bespoke build failures (Team &amp; Enterprise).</p>
+          </div>
+          <span id="rules-plan-badge" class="badge badge-indigo">Team / Enterprise</span>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><h3>Create Custom Classifier Rule</h3></div>
+            <div class="field">
+              <label>Rule Name</label>
+              <input id="rule-name" class="input" placeholder="e.g. Internal Artifactory Timeout" />
+            </div>
+            <div class="field">
+              <label>Regex Pattern (case-insensitive)</label>
+              <input id="rule-pattern" class="input mono" placeholder="artifactory\.internal.*(?:503|timeout)" />
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label>Category</label>
+                <select id="rule-category" class="input">
+                  <option value="infrastructure">Infrastructure</option>
+                  <option value="flaky_test">Flaky Test</option>
+                  <option value="dependency">Dependency</option>
+                  <option value="configuration">Configuration</option>
+                  <option value="code_defect">Code Defect</option>
+                  <option value="security">Security</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Owner Team</label>
+                <input id="rule-owner" class="input" value="Platform / SRE" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Root Cause Headline</label>
+              <input id="rule-root-cause" class="input" placeholder="Internal Artifactory proxy timed out" />
+            </div>
+            <div class="field">
+              <label>Recommended Fix / Runbook Step</label>
+              <input id="rule-action" class="input" placeholder="Retry job or check #infra-artifactory status." />
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;margin-bottom:14px;cursor:pointer">
+              <input id="rule-retry-safe" type="checkbox" checked /> Safe to retry automatically?
+            </label>
+            <button class="btn btn-primary" onclick="createCustomRule()">Save Custom Rule</button>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3>Active Organization Rules</h3></div>
+            <div id="custom-rules-list" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: INTEGRATIONS -->
+      <section id="tab-integrations" class="tab-panel hidden">
+        <div class="page-header">
+          <div>
+            <h1>CI/CD Integrations, Repositories &amp; Alerts</h1>
+            <p class="muted">Connect GitHub Actions, GitLab CI, Jenkins, and Slack in under 3 minutes.</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h3>Inbound Webhook Endpoints</h3>
+              <button class="btn btn-primary btn-sm" onclick="launchGithubAppManifest()">1-Click Create GitHub App →</button>
+            </div>
+            <div id="webhook-instructions" class="stack"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h3>2-Minute GitHub Action Snippet</h3></div>
+            <pre id="gha-snippet" class="code-block"></pre>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><h3>Connected Repositories</h3></div>
+            <div class="inline-form">
+              <select id="new-repo-provider" class="input" style="max-width:155px">
+                <option value="github_actions">GitHub Actions</option>
+                <option value="gitlab_ci">GitLab CI</option>
+                <option value="jenkins">Jenkins</option>
+              </select>
+              <input id="new-repo-name" class="input" placeholder="org/repository" />
+              <button class="btn btn-primary" onclick="addRepository()">Connect</button>
+            </div>
+            <div id="repos-list" class="stack mt-12"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h3>Slack &amp; Webhook Alert Rules</h3></div>
+            <div class="stack">
+              <div class="form-row">
+                <input id="alert-name" class="input" placeholder="e.g. #sre-ci-alerts" />
+                <select id="alert-channel" class="input" style="max-width:130px">
+                  <option value="slack">Slack</option>
+                  <option value="webhook">Webhook</option>
+                </select>
+              </div>
+              <div class="inline-form">
+                <input id="alert-url" class="input" placeholder="https://hooks.slack.com/services/..." />
+                <button class="btn btn-primary" onclick="addAlertRule()">Add Rule</button>
+              </div>
+            </div>
+            <div id="alerts-list" class="stack mt-12"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: API KEYS -->
+      <section id="tab-apikeys" class="tab-panel hidden">
+        <div class="page-header">
+          <div>
+            <h1>API Keys</h1>
+            <p class="muted">Use <code>X-API-Key</code> from the FailRadar CLI, GitHub Action, or custom CI scripts.</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="inline-form">
+            <input id="new-key-name" class="input" placeholder="Key label (e.g. GitLab CI Runner Key)" />
+            <button class="btn btn-primary" onclick="createApiKey()">Generate API Key</button>
+          </div>
+          <div id="new-key-banner" class="alert-banner hidden mt-12"></div>
+          <div id="apikeys-list" class="stack mt-16"></div>
+        </div>
+      </section>
+
+      <!-- TAB: BILLING -->
+      <section id="tab-billing" class="tab-panel hidden">
+        <div class="page-header">
+          <div>
+            <h1>Billing, Usage &amp; Subscription Plan</h1>
+            <p class="muted">Transparent open-core SaaS pricing. Stripe Checkout ready — sandbox instant switching enabled locally.</p>
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><h3>Current Usage &amp; Quotas</h3><span id="billing-stripe-mode" class="badge badge-slate">Sandbox Mode</span></div>
+            <div id="billing-usage-box" class="stack"></div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3>ROI Calibration</h3></div>
+            <div class="field">
+              <label>Organization Name</label>
+              <input id="settings-org-name" class="input" />
+            </div>
+            <div class="field">
+              <label>Average Fully-Loaded Engineer Rate (USD/hr)</label>
+              <input id="settings-hourly-rate" class="input" type="number" min="20" max="400" />
+            </div>
+            <button class="btn btn-primary" onclick="saveOrgSettings()">Save Settings</button>
+          </div>
+        </div>
+        <h3 class="mt-24 mb-12">Available Plans</h3>
+        <div id="billing-plans-grid" class="pricing-grid"></div>
+      </section>
+
+      <!-- TAB: AUDIT LOG -->
+      <section id="tab-audit" class="tab-panel hidden">
+        <div class="page-header">
+          <div>
+            <h1>Enterprise Audit Log</h1>
+            <p class="muted">Immutable record of workspace access, API keys, billing changes, and cluster triage actions.</p>
+          </div>
+        </div>
+        <div class="card table-card">
+          <table class="data-table">
+            <thead>
+              <tr><th>Time</th><th>Actor</th><th>Action</th><th>Resource</th><th>Details</th></tr>
+            </thead>
+            <tbody id="audit-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ======================== AUTH MODAL ======================== -->
+  <div id="auth-modal" class="modal hidden" onclick="if(event.target===this) closeAuthModal()">
+    <div class="modal-card">
+      <div class="card-header">
+        <h3 id="auth-modal-title">Sign In to FailRadar</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeAuthModal()">✕</button>
+      </div>
+      <div class="auth-tabs">
+        <button id="auth-tab-login" class="auth-tab active" onclick="setAuthMode('login')">Sign In</button>
+        <button id="auth-tab-register" class="auth-tab" onclick="setAuthMode('register')">Create Free Account</button>
+      </div>
+      <form id="auth-form" onsubmit="submitAuth(event)" class="stack">
+        <div id="auth-register-fields" class="stack hidden">
+          <div class="field">
+            <label>Full Name</label>
+            <input id="auth-name" class="input" placeholder="Alex Rivera" />
+          </div>
+          <div class="field">
+            <label>Company / Organization Name</label>
+            <input id="auth-org" class="input" placeholder="Acme Engineering" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Work Email</label>
+          <input id="auth-email" class="input" type="email" required placeholder="you@company.com" />
+        </div>
+        <div class="field">
+          <label>Password</label>
+          <input id="auth-password" class="input" type="password" required minlength="6" placeholder="••••••••" />
+        </div>
+        <button type="submit" id="auth-submit-btn" class="btn btn-primary btn-full">Sign In</button>
+      </form>
+      <div class="divider"><span>or</span></div>
+      <div class="stack">
+        <button id="github-oauth-btn" type="button" class="btn btn-secondary btn-full" onclick="startGithubOAuth()">Continue with GitHub</button>
+        <button type="button" class="btn btn-secondary btn-full" onclick="loginDemo()">One-Click Demo Workspace (Acme Cloud Corp)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== FAILURE DETAIL MODAL ======================== -->
+  <div id="detail-modal" class="modal hidden" onclick="if(event.target===this) closeDetailModal()">
+    <div class="modal-card modal-wide">
+      <div class="card-header">
+        <h3 id="detail-title">Failure Triage Details</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeDetailModal()">✕</button>
+      </div>
+      <div id="detail-body"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

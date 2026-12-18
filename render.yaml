@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: failradar-saas
+    runtime: docker
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: FAILRADAR_ENV
+        value: production
+      - key: FAILRADAR_AUTO_SEED_DEMO
+        value: "true"
+      - key: FAILRADAR_SECRET_KEY
+        generateValue: true
+      - key: FAILRADAR_DATABASE_URL
+        fromDatabase:
+          name: failradar-db
+          property: connectionString
+      - key: FAILRADAR_BASE_URL
+        sync: false
+      - key: FAILRADAR_STRIPE_SECRET_KEY
+        sync: false
+      - key: FAILRADAR_STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: FAILRADAR_GITHUB_CLIENT_ID
+        sync: false
+      - key: FAILRADAR_GITHUB_CLIENT_SECRET
+        sync: false
+      - key: FAILRADAR_GITHUB_TOKEN
+        sync: false
+      - key: FAILRADAR_LLM_PROVIDER
+        sync: false
+      - key: FAILRADAR_LLM_API_KEY
+        sync: false
+
+databases:
+  - name: failradar-db
+    databaseName: failradar
+    user: failradar
+    plan: starter

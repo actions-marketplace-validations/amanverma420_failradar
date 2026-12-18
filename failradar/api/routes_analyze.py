@@ -1,0 +1,339 @@
+"""Core failure analysis, ingestion, historical clusters, and executive analytics APIs."""
+
+from __future__ import annotations
+
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, or_, select
+from sqlalchemy.orm import Session
+
+from failradar.api.deps import AuthContext, get_auth_context
+from failradar.core.analyzer import analyze_log
+from failradar.saas.database import get_db
+from failradar.saas.models import BuildFailure, FailureCluster
+from failradar.saas.seed import SAMPLE_LOGS
+from failradar.saas.service import (
+    build_executive_roi_report,
+    compute_org_analytics,
+    create_quarantine_issue,
+    ingest_failure,
+    record_audit,
+    send_roi_digest_notifications,
+    serialize_failure,
+)
+
+router = APIRouter(prefix="/api/v1", tags=["Failure Intelligence"])
+
+
+class PublicAnalyzeRequest(BaseModel):
+    raw_log: str = Field(..., min_length=5, max_length=250_000)
+    job_name: str = "ci-build"
+    provider: str = "github_actions"
+
+
+class IngestFailureRequest(BaseModel):
+    raw_log: str = Field(..., min_length=1, max_length=500_000)
+    repo_name: str = Field(..., min_length=1, max_length=255)
+    provider: str = "github_actions"
+    run_id: str = ""
+    job_id: str = ""
+    job_name: str = "build"
+    branch: str = "main"
+    commit_sha: str = ""
+    pr_number: int | None = None
+    actor: str = ""
+    run_url: str = ""
+    persist: bool = True
+
+
+class ClusterUpdateRequest(BaseModel):
+    status: str = Field(..., pattern="^(open|muted|resolved)$")
+
+
+class SendRoiDigestRequest(BaseModel):
+    days: int = Field(default=7, ge=1, le=90)
+    webhook_url: str = ""
+
+
+class QuarantineIssueRequest(BaseModel):
+    repo_name: str = ""
+    publish_to_github: bool = False
+
+
+@router.get("/public/samples")
+def list_public_samples():
+    """Sample CI failure logs for the landing-page interactive sandbox."""
+    return {
+        "samples": [
+            {
+                "id": k,
+                "title": v["title"],
+                "provider": v["provider"],
+                "repo": v["repo"],
+                "job": v["job"],
+                "log": v["log"],
+            }
+            for k, v in SAMPLE_LOGS.items()
+        ]
+    }
+
+
+@router.post("/public/analyze")
+def public_sandbox_analyze(payload: PublicAnalyzeRequest):
+    """Unauthenticated instant log analysis for product-led growth & interactive demos."""
+    report = analyze_log(payload.raw_log, job_name=payload.job_name, provider=payload.provider)
+    return {
+        "analysis": report.to_dict(),
+        "pr_markdown": report.to_pr_markdown(provider=payload.provider, job_name=payload.job_name),
+    }
+
+
+@router.post("/analyze")
+@router.post("/failures/ingest")
+async def ingest_or_analyze(
+    payload: IngestFailureRequest,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    if not payload.persist:
+        report = analyze_log(payload.raw_log, job_name=payload.job_name, provider=payload.provider)
+        return {
+            "persisted": False,
+            "analysis": report.to_dict(),
+            "pr_markdown": report.to_pr_markdown(
+                provider=payload.provider,
+                job_name=payload.job_name,
+                run_url=payload.run_url or None,
+            ),
+        }
+
+    try:
+        failure, report = await ingest_failure(
+            db,
+            auth.org,
+            raw_log=payload.raw_log,
+            repo_name=payload.repo_name,
+            provider=payload.provider,
+            run_id=payload.run_id,
+            job_id=payload.job_id,
+            job_name=payload.job_name,
+            branch=payload.branch,
+            commit_sha=payload.commit_sha,
+            pr_number=payload.pr_number,
+            actor=payload.actor or auth.actor_email,
+            run_url=payload.run_url,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+
+    return {
+        "persisted": True,
+        "failure": serialize_failure(failure),
+        "analysis": report.to_dict(),
+        "pr_markdown": report.to_pr_markdown(
+            provider=payload.provider,
+            job_name=payload.job_name,
+            run_url=payload.run_url or None,
+        ),
+    }
+
+
+@router.get("/failures")
+def list_failures(
+    category: str | None = None,
+    repo: str | None = None,
+    provider: str | None = None,
+    retry_safe: bool | None = None,
+    search: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    stmt = select(BuildFailure).where(BuildFailure.org_id == auth.org.id)
+    if category:
+        stmt = stmt.where(BuildFailure.category == category)
+    if repo:
+        stmt = stmt.where(BuildFailure.repo_name == repo)
+    if provider:
+        stmt = stmt.where(BuildFailure.provider == provider)
+    if retry_safe is not None:
+        stmt = stmt.where(BuildFailure.retry_safe.is_(retry_safe))
+    if search:
+        pattern = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                BuildFailure.root_cause.ilike(pattern),
+                BuildFailure.repo_name.ilike(pattern),
+                BuildFailure.job_name.ilike(pattern),
+                BuildFailure.fingerprint.ilike(pattern),
+                BuildFailure.branch.ilike(pattern),
+            )
+        )
+
+    rows = db.scalars(stmt.order_by(desc(BuildFailure.created_at)).limit(limit)).all()
+    return {"failures": [serialize_failure(r) for r in rows], "count": len(rows)}
+
+
+@router.get("/failures/{failure_id}")
+def get_failure_detail(
+    failure_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    failure = db.scalar(
+        select(BuildFailure).where(BuildFailure.id == failure_id, BuildFailure.org_id == auth.org.id)
+    )
+    if not failure:
+        raise HTTPException(status_code=404, detail="Failure record not found")
+
+    similar = db.scalars(
+        select(BuildFailure)
+        .where(
+            BuildFailure.org_id == auth.org.id,
+            BuildFailure.fingerprint == failure.fingerprint,
+            BuildFailure.id != failure.id,
+        )
+        .order_by(desc(BuildFailure.created_at))
+        .limit(8)
+    ).all()
+
+    data = serialize_failure(failure)
+    data["raw_log_excerpt"] = failure.raw_log_excerpt
+    data["similar_failures"] = [
+        {
+            "id": s.id,
+            "run_id": s.run_id,
+            "repo_name": s.repo_name,
+            "branch": s.branch,
+            "job_name": s.job_name,
+            "created_at": s.created_at.isoformat() if s.created_at else None,
+        }
+        for s in similar
+    ]
+    return data
+
+
+@router.get("/clusters")
+def list_clusters(
+    status_filter: str | None = Query(default=None, alias="status"),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    stmt = select(FailureCluster).where(FailureCluster.org_id == auth.org.id)
+    if status_filter:
+        stmt = stmt.where(FailureCluster.status == status_filter)
+    rows = db.scalars(stmt.order_by(desc(FailureCluster.occurrence_count))).all()
+    return {
+        "clusters": [
+            {
+                "id": c.id,
+                "fingerprint": c.fingerprint,
+                "signature": c.signature,
+                "category": c.category,
+                "subcategory": c.subcategory,
+                "root_cause": c.root_cause,
+                "owner_team": c.owner_team,
+                "occurrence_count": c.occurrence_count,
+                "affected_repos": json.loads(c.affected_repos_json or "[]"),
+                "is_flaky": c.is_flaky,
+                "flakiness_score": round(c.flakiness_score, 1),
+                "status": c.status,
+                "first_seen_at": c.first_seen_at.isoformat() if c.first_seen_at else None,
+                "last_seen_at": c.last_seen_at.isoformat() if c.last_seen_at else None,
+            }
+            for c in rows
+        ]
+    }
+
+
+@router.patch("/clusters/{cluster_id}")
+def update_cluster(
+    cluster_id: str,
+    payload: ClusterUpdateRequest,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    cluster = db.scalar(
+        select(FailureCluster).where(FailureCluster.id == cluster_id, FailureCluster.org_id == auth.org.id)
+    )
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    cluster.status = payload.status
+    record_audit(
+        db,
+        org_id=auth.org.id,
+        actor_email=auth.actor_email,
+        action="cluster.status_updated",
+        resource_type="cluster",
+        resource_id=cluster.id,
+        detail={"fingerprint": cluster.fingerprint, "status": payload.status},
+    )
+    db.commit()
+    return {"id": cluster.id, "status": cluster.status}
+
+
+@router.post("/clusters/{cluster_id}/quarantine-issue")
+async def quarantine_cluster_issue(
+    cluster_id: str,
+    payload: QuarantineIssueRequest,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Generate (and optionally publish to GitHub) a quarantine ticket for a recurring/flaky cluster."""
+    cluster = db.scalar(
+        select(FailureCluster).where(FailureCluster.id == cluster_id, FailureCluster.org_id == auth.org.id)
+    )
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    issue = await create_quarantine_issue(
+        cluster,
+        repo_name=payload.repo_name.strip(),
+        publish_to_github=payload.publish_to_github,
+    )
+    record_audit(
+        db,
+        org_id=auth.org.id,
+        actor_email=auth.actor_email,
+        action="cluster.quarantine_issue_generated",
+        resource_type="cluster",
+        resource_id=cluster.id,
+        detail={"target_repo": issue["target_repo"], "published": issue["published_to_github"]},
+    )
+    db.commit()
+    return issue
+
+
+@router.get("/analytics")
+def get_analytics(
+    days: int = Query(default=30, ge=1, le=365),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    return compute_org_analytics(db, auth.org, days=days)
+
+
+@router.get("/analytics/roi-report")
+def get_executive_roi_report(
+    days: int = Query(default=30, ge=1, le=365),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Generate a copy/email-ready Executive ROI Digest for Engineering Managers & VPs."""
+    return build_executive_roi_report(db, auth.org, days=days)
+
+
+@router.post("/analytics/roi-report/send")
+async def dispatch_executive_roi_report(
+    payload: SendRoiDigestRequest,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Send the Executive ROI Digest to the organization's Slack/Webhook alert rules."""
+    return await send_roi_digest_notifications(
+        db,
+        auth.org,
+        days=payload.days,
+        webhook_url_override=payload.webhook_url.strip(),
+    )
