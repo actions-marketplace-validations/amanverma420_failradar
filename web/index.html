@@ -8,7 +8,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <script>
+    (function(){
+      var t = localStorage.getItem("failradar_theme");
+      if (!t && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) t = "dark";
+      if (t === "dark") document.documentElement.setAttribute("data-theme", "dark");
+    })();
+  </script>
 </head>
 <body>
   <div id="toast-container"></div>
@@ -34,6 +41,9 @@
           <a href="https://github.com/amanverma420/failradar" target="_blank">GitHub</a>
         </nav>
         <div class="nav-actions">
+          <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="Toggle theme" title="Switch Light / Dark mode">
+            <span class="theme-label">Dark</span>
+          </button>
           <button class="btn btn-ghost" onclick="openAuthModal('login')">Log in</button>
           <button class="btn btn-primary" onclick="openAuthModal('register')">Create account</button>
         </div>
@@ -294,13 +304,18 @@ L5  Process completed with exit code 1.</div>
   <div id="app-view" class="view hidden">
     <aside class="sidebar">
       <div class="sidebar-top">
-        <div class="brand">
-          <svg class="brand-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="9" opacity="0.35"/>
-            <path d="M12 12L18 6"/>
-            <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
-          </svg>
-          <span class="brand-name">FailRadar</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <div class="brand">
+            <svg class="brand-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="9" opacity="0.35"/>
+              <path d="M12 12L18 6"/>
+              <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
+            </svg>
+            <span class="brand-name">FailRadar</span>
+          </div>
+          <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="Toggle theme" title="Switch Light / Dark mode">
+            <span class="theme-label">Dark</span>
+          </button>
         </div>
         <div class="org-pill">
           <div id="sidebar-org-name" class="org-name">Workspace</div>
@@ -757,6 +772,6 @@ L5  Process completed with exit code 1.</div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

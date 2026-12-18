@@ -67,8 +67,35 @@ function fmtDate(iso) {
   return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+/* ==================== THEME TOGGLE ==================== */
+function getTheme() {
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function syncThemeButtons() {
+  const isDark = getTheme() === "dark";
+  document.querySelectorAll(".theme-label").forEach((el) => {
+    el.textContent = isDark ? "☀ Light" : "☾ Dark";
+  });
+}
+
+function toggleTheme() {
+  const next = getTheme() === "dark" ? "light" : "dark";
+  if (next === "dark") {
+    document.documentElement.setAttribute("data-theme", "dark");
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+  }
+  localStorage.setItem("failradar_theme", next);
+  syncThemeButtons();
+  if (state.me && state.activeTab === "overview") {
+    loadOverview();
+  }
+}
+
 /* ==================== BOOTSTRAP ==================== */
 async function init() {
+  syncThemeButtons();
   // Handle hardened one-time GitHub OAuth code exchange (?oauth_code=...)
   const urlParams = new URLSearchParams(window.location.search);
   const oauthCode = urlParams.get("oauth_code");
@@ -475,6 +502,10 @@ function renderTrendChart(days) {
     return;
   }
   const maxVal = Math.max(1, ...days.map((d) => d.total));
+  const isDark = getTheme() === "dark";
+  const barTotal = isDark ? "#e4e3dc" : "#161614";
+  const barRetry = isDark ? "#34b38b" : "#115e4b";
+  const labelInk = isDark ? "#939187" : "#69675f";
   const bars = days
     .map((d, i) => {
       const hTotal = Math.max(4, Math.round((d.total / maxVal) * 130));
@@ -483,13 +514,13 @@ function renderTrendChart(days) {
       const label = d.date.slice(5);
       return `
         <g transform="translate(${x},0)">
-          <rect x="0" y="${145 - hTotal}" width="16" height="${hTotal}" rx="2" fill="#161614" opacity="0.86">
+          <rect x="0" y="${145 - hTotal}" width="16" height="${hTotal}" rx="2" fill="${barTotal}" opacity="0.86">
             <title>${d.date}: ${d.total} total failures</title>
           </rect>
-          <rect x="18" y="${145 - hRetry}" width="10" height="${hRetry}" rx="2" fill="#115e4b" opacity="0.92">
+          <rect x="18" y="${145 - hRetry}" width="10" height="${hRetry}" rx="2" fill="${barRetry}" opacity="0.92">
             <title>${d.date}: ${d.retry_safe} retry-safe</title>
           </rect>
-          <text x="12" y="164" text-anchor="middle" fill="#69675f" font-size="9">${label}</text>
+          <text x="12" y="164" text-anchor="middle" fill="${labelInk}" font-size="9">${label}</text>
         </g>
       `;
     })
