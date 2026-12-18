@@ -21,9 +21,13 @@ from failradar.saas.billing import PLANS, get_active_billing_provider, get_org_u
 from failradar.saas.database import get_db
 from failradar.saas.models import ApiKey, Membership, Organization, User
 from failradar.saas.security import (
+    consume_oauth_exchange_code,
     create_access_token,
+    dummy_password_check,
     generate_api_key,
     hash_password,
+    issue_oauth_exchange_code,
+    validate_password_strength,
     verify_password,
 )
 from failradar.saas.service import record_audit
@@ -33,14 +37,23 @@ router = APIRouter(prefix="/api/v1", tags=["Auth & Plans"])
 
 class RegisterRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=255)
-    password: str = Field(..., min_length=6, max_length=128)
+    password: str = Field(..., min_length=10, max_length=128)
     full_name: str = Field(..., min_length=2, max_length=120)
     org_name: str = Field(..., min_length=2, max_length=120)
 
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(..., max_length=255)
+    password: str = Field(..., max_length=128)
+
+
+class OAuthExchangeRequest(BaseModel):
+    code: str = Field(..., min_length=16, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., max_length=128)
+    new_password: str = Field(..., min_length=10, max_length=128)
 
 
 def _slugify(name: str) -> str:
@@ -202,8 +215,21 @@ async def github_oauth_callback(
             raise HTTPException(status_code=403, detail="Account has no workspace attached")
         role = membership.role
 
-    access_token = create_access_token(user.id, org.id, user.email, role)
-    return RedirectResponse(url=f"/?oauth_token={access_token}", status_code=302)
+    access_token = create_access_token(
+        user.id, org.id, user.email, role, token_version=user.token_version
+    )
+    # Issue a 60-second one-time opaque exchange code so JWTs never appear in URLs or server logs
+    exchange_code = issue_oauth_exchange_code({"access_token": access_token, "token_type": "bearer"})
+    return RedirectResponse(url=f"/?oauth_code={exchange_code}", status_code=302)
+
+
+@router.post("/auth/oauth/exchange")
+def exchange_oauth_code(payload: OAuthExchangeRequest):
+    """Exchange a one-time OAuth callback code for a Bearer JWT."""
+    token_data = consume_oauth_exchange_code(payload.code.strip())
+    if not token_data:
+        raise HTTPException(status_code=401, detail="Invalid or expired OAuth exchange code")
+    return token_data
 
 
 @router.post("/auth/register", status_code=status.HTTP_201_CREATED)
@@ -211,6 +237,10 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
     email = payload.email.strip().lower()
     if "@" not in email or "." not in email.split("@")[-1]:
         raise HTTPException(status_code=400, detail="Please enter a valid work email address")
+
+    ok_pw, pw_err = validate_password_strength(payload.password)
+    if not ok_pw:
+        raise HTTPException(status_code=400, detail=pw_err)
 
     existing = db.scalar(select(User).where(User.email == email))
     if existing:
@@ -231,6 +261,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
         email=email,
         full_name=payload.full_name.strip(),
         password_hash=hash_password(payload.password),
+        token_version=1,
     )
     db.add(user)
     db.flush()
@@ -259,7 +290,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
     )
     db.commit()
 
-    token = create_access_token(user.id, org.id, user.email, "owner")
+    token = create_access_token(user.id, org.id, user.email, "owner", token_version=user.token_version)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -279,7 +310,10 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
 def login(payload: LoginRequest, db: Session = Depends(get_db)):
     email = payload.email.strip().lower()
     user = db.scalar(select(User).where(User.email == email))
-    if not user or not verify_password(payload.password, user.password_hash):
+    if not user:
+        dummy_password_check(payload.password)
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     membership = db.scalar(select(Membership).where(Membership.user_id == user.id))
@@ -289,7 +323,9 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
 
-    token = create_access_token(user.id, org.id, user.email, membership.role)
+    token = create_access_token(
+        user.id, org.id, user.email, membership.role, token_version=user.token_version
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -299,15 +335,73 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
             "name": org.name,
             "slug": org.slug,
             "plan_tier": org.plan_tier,
-            "webhook_secret": org.webhook_secret,
-            "engineer_hourly_rate": org.engineer_hourly_rate,
         },
     }
+
+
+@router.post("/auth/logout")
+def logout_all_sessions(auth: AuthContext = Depends(get_auth_context), db: Session = Depends(get_db)):
+    """Revoke all active JWTs for the current user by bumping token_version."""
+    if auth.user:
+        auth.user.token_version = int(auth.user.token_version or 1) + 1
+        record_audit(
+            db,
+            org_id=auth.org.id,
+            actor_email=auth.actor_email,
+            action="user.logged_out",
+            resource_type="user",
+            resource_id=auth.user.id,
+            detail={"revoked_sessions": True},
+        )
+        db.commit()
+    return {"logged_out": True}
+
+
+@router.post("/auth/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Change password, enforce strength policy, and immediately revoke prior sessions."""
+    if not auth.user:
+        raise HTTPException(status_code=403, detail="Password change requires user session authentication")
+    if not verify_password(payload.current_password, auth.user.password_hash):
+        raise HTTPException(status_code=401, detail="Current password is incorrect")
+    ok_pw, pw_err = validate_password_strength(payload.new_password)
+    if not ok_pw:
+        raise HTTPException(status_code=400, detail=pw_err)
+
+    auth.user.password_hash = hash_password(payload.new_password)
+    auth.user.token_version = int(auth.user.token_version or 1) + 1
+    record_audit(
+        db,
+        org_id=auth.org.id,
+        actor_email=auth.actor_email,
+        action="user.password_changed",
+        resource_type="user",
+        resource_id=auth.user.id,
+        detail={"prior_tokens_revoked": True},
+    )
+    db.commit()
+    fresh_token = create_access_token(
+        auth.user.id, auth.org.id, auth.user.email, auth.role, token_version=auth.user.token_version
+    )
+    return {"password_updated": True, "access_token": fresh_token, "token_type": "bearer"}
 
 
 @router.get("/auth/me")
 def get_me(auth: AuthContext = Depends(get_auth_context), db: Session = Depends(get_db)):
     usage = get_org_usage(db, auth.org)
+    is_admin = auth.role in ("owner", "admin")
+    org_payload = {
+        "id": auth.org.id,
+        "name": auth.org.name,
+        "slug": auth.org.slug,
+        "plan_tier": auth.org.plan_tier,
+    }
+    if is_admin:
+        org_payload["webhook_secret"] = auth.org.webhook_secret
     return {
         "user": (
             {
@@ -320,13 +414,6 @@ def get_me(auth: AuthContext = Depends(get_auth_context), db: Session = Depends(
             else None
         ),
         "auth_method": auth.auth_method,
-        "organization": {
-            "id": auth.org.id,
-            "name": auth.org.name,
-            "slug": auth.org.slug,
-            "plan_tier": auth.org.plan_tier,
-            "webhook_secret": auth.org.webhook_secret,
-            "engineer_hourly_rate": auth.org.engineer_hourly_rate,
-        },
+        "organization": org_payload,
         "usage": usage,
     }

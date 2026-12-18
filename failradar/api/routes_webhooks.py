@@ -41,10 +41,9 @@ async def github_webhook(org_slug: str, request: Request, db: Session = Depends(
 
     adapter = GitHubActionsAdapter(token=settings.github_token)
     secret = settings.github_webhook_secret or org.webhook_secret
-    # Verify signature when header is supplied or global secret is explicitly set
-    if headers.get("x-hub-signature-256") or settings.github_webhook_secret:
-        if not adapter.verify_signature(raw_body, headers, secret):
-            raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
+    # Always verify webhook signature (fail-closed: never bypass when header is omitted)
+    if not secret or not adapter.verify_signature(raw_body, headers, secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing GitHub webhook signature")
 
     payload = json.loads(raw_body.decode("utf-8") or "{}")
     event = adapter.parse_webhook(payload, headers)
@@ -124,9 +123,8 @@ async def gitlab_webhook(org_slug: str, request: Request, db: Session = Depends(
 
     adapter = GitLabCIAdapter(token=settings.gitlab_token, base_url=settings.gitlab_url)
     secret = settings.gitlab_webhook_token or org.webhook_secret
-    if headers.get("x-gitlab-token") or settings.gitlab_webhook_token:
-        if not adapter.verify_signature(raw_body, headers, secret):
-            raise HTTPException(status_code=401, detail="Invalid GitLab webhook token")
+    if not secret or not adapter.verify_signature(raw_body, headers, secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing GitLab webhook token")
 
     payload = json.loads(raw_body.decode("utf-8") or "{}")
     event = adapter.parse_webhook(payload, headers)
@@ -170,9 +168,8 @@ async def jenkins_webhook(org_slug: str, request: Request, db: Session = Depends
 
     adapter = JenkinsAdapter(user=settings.jenkins_user, token=settings.jenkins_token)
     secret = settings.jenkins_webhook_token or org.webhook_secret
-    if headers.get("x-jenkins-token") or settings.jenkins_webhook_token:
-        if not adapter.verify_signature(raw_body, headers, secret):
-            raise HTTPException(status_code=401, detail="Invalid Jenkins webhook token")
+    if not secret or not adapter.verify_signature(raw_body, headers, secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing Jenkins webhook token")
 
     payload = json.loads(raw_body.decode("utf-8") or "{}")
     event = adapter.parse_webhook(payload, headers)
@@ -259,12 +256,12 @@ def _apply_billing_update(
 @router.post("/stripe")
 async def stripe_billing_webhook(request: Request, db: Session = Depends(get_db)):
     settings = get_settings()
+    if not settings.stripe_webhook_secret:
+        raise HTTPException(status_code=503, detail="Stripe webhook secret is not configured")
     raw_body = await request.body()
     sig_header = request.headers.get("stripe-signature", "")
-    if settings.stripe_webhook_secret and not verify_stripe_webhook_signature(
-        raw_body, sig_header, settings.stripe_webhook_secret
-    ):
-        raise HTTPException(status_code=400, detail="Invalid Stripe signature")
+    if not verify_stripe_webhook_signature(raw_body, sig_header, settings.stripe_webhook_secret):
+        raise HTTPException(status_code=400, detail="Invalid or expired Stripe signature")
 
     event = json.loads(raw_body.decode("utf-8") or "{}")
     event_type = event.get("type", "")
@@ -296,11 +293,11 @@ async def stripe_billing_webhook(request: Request, db: Session = Depends(get_db)
 async def razorpay_billing_webhook(request: Request, db: Session = Depends(get_db)):
     """Razorpay Subscriptions webhook (India & International)."""
     settings = get_settings()
+    if not settings.razorpay_webhook_secret:
+        raise HTTPException(status_code=503, detail="Razorpay webhook secret is not configured")
     raw_body = await request.body()
     sig_header = request.headers.get("x-razorpay-signature", "")
-    if settings.razorpay_webhook_secret and not verify_razorpay_webhook_signature(
-        raw_body, sig_header, settings.razorpay_webhook_secret
-    ):
+    if not verify_razorpay_webhook_signature(raw_body, sig_header, settings.razorpay_webhook_secret):
         raise HTTPException(status_code=400, detail="Invalid Razorpay signature")
 
     event = json.loads(raw_body.decode("utf-8") or "{}")
@@ -333,11 +330,11 @@ async def razorpay_billing_webhook(request: Request, db: Session = Depends(get_d
 async def lemonsqueezy_billing_webhook(request: Request, db: Session = Depends(get_db)):
     """Lemon Squeezy Merchant-of-Record webhook."""
     settings = get_settings()
+    if not settings.lemonsqueezy_webhook_secret:
+        raise HTTPException(status_code=503, detail="Lemon Squeezy webhook secret is not configured")
     raw_body = await request.body()
     sig_header = request.headers.get("x-signature", "")
-    if settings.lemonsqueezy_webhook_secret and not verify_lemonsqueezy_webhook_signature(
-        raw_body, sig_header, settings.lemonsqueezy_webhook_secret
-    ):
+    if not verify_lemonsqueezy_webhook_signature(raw_body, sig_header, settings.lemonsqueezy_webhook_secret):
         raise HTTPException(status_code=400, detail="Invalid Lemon Squeezy signature")
 
     event = json.loads(raw_body.decode("utf-8") or "{}")
@@ -375,15 +372,17 @@ async def lemonsqueezy_billing_webhook(request: Request, db: Session = Depends(g
 async def dodo_billing_webhook(request: Request, db: Session = Depends(get_db)):
     """Dodo Payments Merchant-of-Record webhook (Standard Webhooks HMAC-SHA256)."""
     settings = get_settings()
+    if not settings.dodo_webhook_secret:
+        raise HTTPException(status_code=503, detail="Dodo webhook secret is not configured")
     raw_body = await request.body()
-    if settings.dodo_webhook_secret and not verify_dodo_webhook_signature(
+    if not verify_dodo_webhook_signature(
         raw_body,
         request.headers.get("webhook-id", ""),
         request.headers.get("webhook-timestamp", ""),
         request.headers.get("webhook-signature", ""),
         settings.dodo_webhook_secret,
     ):
-        raise HTTPException(status_code=400, detail="Invalid Dodo Payments signature")
+        raise HTTPException(status_code=400, detail="Invalid or expired Dodo Payments signature")
 
     event = json.loads(raw_body.decode("utf-8") or "{}")
     event_type = event.get("type", "")

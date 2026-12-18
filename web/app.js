@@ -58,14 +58,22 @@ function fmtDate(iso) {
 
 /* ==================== BOOTSTRAP ==================== */
 async function init() {
-  // Handle GitHub OAuth redirect callback (?oauth_token=...)
+  // Handle hardened one-time GitHub OAuth code exchange (?oauth_code=...)
   const urlParams = new URLSearchParams(window.location.search);
-  const oauthToken = urlParams.get("oauth_token");
-  if (oauthToken) {
-    state.token = oauthToken;
-    localStorage.setItem("failradar_token", oauthToken);
+  const oauthCode = urlParams.get("oauth_code");
+  if (oauthCode) {
     window.history.replaceState({}, document.title, window.location.pathname);
-    toast("Signed in with GitHub!", "success");
+    try {
+      const exchanged = await api("/api/v1/auth/oauth/exchange", {
+        method: "POST",
+        body: JSON.stringify({ code: oauthCode }),
+      });
+      state.token = exchanged.access_token;
+      localStorage.setItem("failradar_token", state.token);
+      toast("Signed in with GitHub!", "success");
+    } catch (err) {
+      toast(err.message || "GitHub OAuth session expired. Please try again.", "error");
+    }
   }
 
   await Promise.all([loadPublicSamples(), loadPublicPlans(), loadAuthProviders()]);
@@ -342,12 +350,19 @@ async function submitAuth(e) {
   }
 }
 
-function logout() {
+async function logout() {
+  if (state.token) {
+    try {
+      await api("/api/v1/auth/logout", { method: "POST" });
+    } catch {
+      // ignore if token already expired
+    }
+  }
   state.token = null;
   state.me = null;
   localStorage.removeItem("failradar_token");
   showLanding();
-  toast("Signed out");
+  toast("Signed out and session revoked");
 }
 
 /* ==================== DASHBOARD CORE ==================== */
@@ -796,7 +811,10 @@ async function loadIntegrations() {
     <div class="diag-kv"><span>GitHub Actions Webhook URL (workflow_job / workflow_run)</span><strong class="mono small">${origin}/api/v1/webhooks/github/${esc(org.slug)}</strong></div>
     <div class="diag-kv"><span>GitLab CI Webhook URL (Job events)</span><strong class="mono small">${origin}/api/v1/webhooks/gitlab/${esc(org.slug)}</strong></div>
     <div class="diag-kv"><span>Jenkins Webhook URL</span><strong class="mono small">${origin}/api/v1/webhooks/jenkins/${esc(org.slug)}</strong></div>
-    <div class="diag-kv"><span>Organization Webhook Secret</span><strong class="mono small">${esc(org.webhook_secret)}</strong></div>
+    <div class="diag-kv" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <div><span>Organization Webhook Secret</span><strong class="mono small">${esc(org.webhook_secret || "Admin only")}</strong></div>
+      <button class="btn btn-secondary btn-sm" onclick="rotateWebhookSecret()">Rotate</button>
+    </div>
   `;
 
   document.getElementById("gha-snippet").textContent = `# Add to .github/workflows/ci.yml
@@ -887,6 +905,19 @@ async function deleteAlert(id) {
   try {
     await api(`/api/v1/alerts/${id}`, { method: "DELETE" });
     toast("Alert rule deleted");
+    loadIntegrations();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function rotateWebhookSecret() {
+  try {
+    const res = await api("/api/v1/org/rotate-webhook-secret", { method: "POST" });
+    if (state.me?.organization) {
+      state.me.organization.webhook_secret = res.webhook_secret;
+    }
+    toast("Webhook signing secret rotated", "success");
     loadIntegrations();
   } catch (e) {
     toast(e.message, "error");

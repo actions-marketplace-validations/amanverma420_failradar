@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from failradar.core.models import AnalysisReport
+from failradar.saas.security import validate_outbound_webhook_url
 
 
 def build_slack_payload(
@@ -65,6 +66,9 @@ async def dispatch_alert_notification(
 ) -> bool:
     if not webhook_url:
         return False
+    ok, _ = validate_outbound_webhook_url(webhook_url, resolve_dns=True)
+    if not ok:
+        return False
     if channel_type == "slack":
         payload = build_slack_payload(
             report,
@@ -84,7 +88,7 @@ async def dispatch_alert_notification(
         }
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             r = await client.post(webhook_url, json=payload)
             return 200 <= r.status_code < 300
     except httpx.HTTPError:

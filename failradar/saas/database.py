@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from failradar.config import get_settings
@@ -44,6 +44,17 @@ def init_db() -> None:
     import failradar.saas.models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    _ensure_column_migrations()
+
+
+def _ensure_column_migrations() -> None:
+    """Idempotently add newly introduced columns on existing SQLite/PostgreSQL databases."""
+    inspector = inspect(engine)
+    if "users" in inspector.get_table_names():
+        cols = {c["name"] for c in inspector.get_columns("users")}
+        if "token_version" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1"))
 
 
 def get_db() -> Generator[Session, None, None]:

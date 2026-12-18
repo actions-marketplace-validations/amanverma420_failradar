@@ -16,7 +16,10 @@ class Settings(BaseSettings):
     env: str = "development"
     base_url: str = "http://localhost:8000"
     secret_key: str = "dev-insecure-secret-key-change-in-production-32chars"
-    access_token_expire_minutes: int = 60 * 24 * 7  # 7 days
+    access_token_expire_minutes: int = 60 * 24  # 24 hours (revocable via token_version)
+    cors_origins: str = ""  # Optional comma-separated extra origins
+    rate_limit_enabled: bool = True
+    webhook_replay_tolerance_seconds: int = 300  # 5 minutes
 
     # Database
     database_url: str = "sqlite:///./failradar.db"

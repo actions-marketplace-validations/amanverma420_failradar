@@ -1,8 +1,8 @@
-"""FastAPI authentication, organization scoping, and RBAC dependencies."""
+"""FastAPI authentication, organization scoping, JWT revocation, and least-privilege RBAC."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy import select
@@ -19,6 +19,7 @@ class AuthContext:
     user: User | None
     role: str
     auth_method: str  # jwt | api_key
+    scopes: set[str] = field(default_factory=set)
 
     @property
     def actor_email(self) -> str:
@@ -30,7 +31,7 @@ def get_auth_context(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     db: Session = Depends(get_db),
 ) -> AuthContext:
-    # 1. Check API Key first (CLI, GitHub Action, CI scripts)
+    # 1. Check API Key first (CLI, GitHub Action, CI scripts) — least-privilege scopes
     if x_api_key:
         key_hash = hash_api_key(x_api_key.strip())
         api_key = db.scalar(
@@ -43,9 +44,11 @@ def get_auth_context(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Organization not found")
         api_key.last_used_at = utcnow()
         db.commit()
-        return AuthContext(org=org, user=None, role="admin", auth_method="api_key")
+        scopes = {s.strip().lower() for s in (api_key.scopes or "").split(",") if s.strip()}
+        role = "admin" if "admin" in scopes else "service"
+        return AuthContext(org=org, user=None, role=role, auth_method="api_key", scopes=scopes)
 
-    # 2. Check JWT Bearer token (Web Dashboard)
+    # 2. Check JWT Bearer token (Web Dashboard) with server-side token_version verification
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
         payload = decode_access_token(token)
@@ -55,11 +58,24 @@ def get_auth_context(
         org = db.get(Organization, payload.get("org_id"))
         if not user or not org:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account or organization not found")
+        token_tv = payload.get("tv")
+        if token_tv is not None and int(token_tv) != int(user.token_version):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been revoked. Please sign in again.",
+            )
         membership = db.scalar(
             select(Membership).where(Membership.user_id == user.id, Membership.org_id == org.id)
         )
-        role = membership.role if membership else "member"
-        return AuthContext(org=org, user=user, role=role, auth_method="jwt")
+        if not membership:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Workspace membership revoked")
+        return AuthContext(
+            org=org,
+            user=user,
+            role=membership.role,
+            auth_method="jwt",
+            scopes={"read", "analyze", "ingest", "admin"} if membership.role in ("owner", "admin") else {"read", "analyze", "ingest"},
+        )
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

@@ -400,12 +400,24 @@ async def create_checkout_session(org: Organization, target_tier: str, user_emai
     }
 
 
-# ==================== WEBHOOK SIGNATURE VERIFIERS ====================
+# ==================== WEBHOOK SIGNATURE VERIFIERS (FAIL-CLOSED + REPLAY GUARD) ====================
+
+def _is_fresh_timestamp(ts_str: str) -> bool:
+    tolerance = get_settings().webhook_replay_tolerance_seconds
+    if tolerance <= 0:
+        return True
+    try:
+        ts_val = int(ts_str)
+    except (TypeError, ValueError):
+        return False
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    return abs(now_ts - ts_val) <= tolerance
+
 
 def verify_stripe_webhook_signature(payload: bytes, sig_header: str, secret: str) -> bool:
-    """Verify Stripe's `Stripe-Signature: t=...,v1=...` HMAC-SHA256 header."""
-    if not secret:
-        return True
+    """Verify Stripe's `Stripe-Signature: t=...,v1=...` HMAC-SHA256 header with replay protection."""
+    if not secret or not sig_header:
+        return False
     parts = {}
     for item in sig_header.split(","):
         if "=" in item:
@@ -413,7 +425,7 @@ def verify_stripe_webhook_signature(payload: bytes, sig_header: str, secret: str
             parts[k] = v
     timestamp = parts.get("t")
     signature = parts.get("v1")
-    if not timestamp or not signature:
+    if not timestamp or not signature or not _is_fresh_timestamp(timestamp):
         return False
     signed_payload = f"{timestamp}.".encode("utf-8") + payload
     expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
@@ -422,9 +434,7 @@ def verify_stripe_webhook_signature(payload: bytes, sig_header: str, secret: str
 
 def verify_razorpay_webhook_signature(payload: bytes, sig_header: str, secret: str) -> bool:
     """Verify Razorpay's `X-Razorpay-Signature` HMAC-SHA256 hex digest."""
-    if not secret:
-        return True
-    if not sig_header:
+    if not secret or not sig_header:
         return False
     expected = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, sig_header.strip())
@@ -432,9 +442,7 @@ def verify_razorpay_webhook_signature(payload: bytes, sig_header: str, secret: s
 
 def verify_lemonsqueezy_webhook_signature(payload: bytes, sig_header: str, secret: str) -> bool:
     """Verify Lemon Squeezy's `X-Signature` HMAC-SHA256 hex digest."""
-    if not secret:
-        return True
-    if not sig_header:
+    if not secret or not sig_header:
         return False
     expected = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, sig_header.strip())
@@ -448,9 +456,9 @@ def verify_dodo_webhook_signature(
     secret: str,
 ) -> bool:
     """Verify Dodo Payments Standard Webhooks signature (`webhook-id`, `webhook-timestamp`, `webhook-signature`)."""
-    if not secret:
-        return True
-    if not webhook_id or not webhook_timestamp or not sig_header:
+    if not secret or not webhook_id or not webhook_timestamp or not sig_header:
+        return False
+    if not _is_fresh_timestamp(webhook_timestamp):
         return False
     # Standard Webhooks secrets are often prefixed with `whsec_` and base64-encoded
     raw_secret = secret[len("whsec_") :] if secret.startswith("whsec_") else secret

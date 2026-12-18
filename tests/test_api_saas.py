@@ -6,11 +6,13 @@ import base64
 import hashlib
 import hmac
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from failradar.api.app import create_app
+from failradar.api.security_middleware import reset_rate_limiter
 from failradar.saas.database import Base, configure_database, init_db
 
 
@@ -18,7 +20,7 @@ from failradar.saas.database import Base, configure_database, init_db
 def client(tmp_path, monkeypatch):
     db_path = tmp_path / "test_failradar.db"
     monkeypatch.setenv("FAILRADAR_DATABASE_URL", f"sqlite:///{db_path}")
-    monkeypatch.setenv("FAILRADAR_AUTO_SEED_DEMO", "false")
+    monkeypatch.setenv("FAILRADAR_RATE_LIMIT_ENABLED", "false")
     monkeypatch.setenv("FAILRADAR_STRIPE_SECRET_KEY", "")
     monkeypatch.setenv("FAILRADAR_STRIPE_WEBHOOK_SECRET", "whsec_test_stripe")
     monkeypatch.setenv("FAILRADAR_RAZORPAY_WEBHOOK_SECRET", "rzp_test_secret")
@@ -27,6 +29,7 @@ def client(tmp_path, monkeypatch):
 
     from failradar.config import get_settings
 
+    reset_rate_limiter()
     get_settings.cache_clear()
     configure_database(f"sqlite:///{db_path}")
     init_db()
@@ -151,7 +154,7 @@ def test_plan_gating_and_sandbox_upgrade_and_stripe_webhook(client: TestClient):
         },
     }
     raw_body = json.dumps(stripe_event).encode("utf-8")
-    ts = "1700000000"
+    ts = str(int(time.time()))
     sig = hmac.new(b"whsec_test_stripe", f"{ts}.".encode() + raw_body, hashlib.sha256).hexdigest()
     w = client.post(
         "/api/v1/webhooks/stripe",
@@ -383,7 +386,7 @@ def test_razorpay_lemonsqueezy_and_dodo_webhooks(client: TestClient):
         }
     ).encode("utf-8")
     msg_id = "msg_001"
-    ts = "1734500000"
+    ts = str(int(time.time()))
     dodo_sig = base64.b64encode(
         hmac.new(b"dodo_secret_bytes_32", f"{msg_id}.{ts}.".encode() + dodo_payload, hashlib.sha256).digest()
     ).decode("utf-8")

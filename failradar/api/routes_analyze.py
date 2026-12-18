@@ -13,6 +13,7 @@ from failradar.api.deps import AuthContext, get_auth_context
 from failradar.core.analyzer import analyze_log
 from failradar.saas.database import get_db
 from failradar.saas.models import BuildFailure, FailureCluster
+from failradar.saas.security import validate_outbound_webhook_url
 from failradar.saas.seed import SAMPLE_LOGS
 from failradar.saas.service import (
     build_executive_roi_report,
@@ -329,7 +330,11 @@ async def dispatch_executive_roi_report(
     auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
-    """Send the Executive ROI Digest to the organization's Slack/Webhook alert rules."""
+    """Send the CI/CD Summary Report to the organization's Slack/Webhook alert rules."""
+    if payload.webhook_url.strip():
+        ok_url, url_err = validate_outbound_webhook_url(payload.webhook_url.strip())
+        if not ok_url:
+            raise HTTPException(status_code=400, detail=url_err)
     return await send_roi_digest_notifications(
         db,
         auth.org,

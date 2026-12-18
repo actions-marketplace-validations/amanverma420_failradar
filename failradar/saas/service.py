@@ -29,6 +29,7 @@ from failradar.saas.models import (
     Repository,
     utcnow,
 )
+from failradar.saas.security import redact_log_secrets, validate_outbound_webhook_url
 
 _ANALYZER = FailureAnalyzer()
 
@@ -184,6 +185,11 @@ async def ingest_failure(
             repos.append(repo_name)
             cluster.affected_repos_json = json.dumps(repos)
 
+    safe_evidence = [
+        {**e.to_dict(), "content": redact_log_secrets(e.content)} for e in report.evidence
+    ]
+    safe_excerpt = redact_log_secrets(raw_log[-6000:]) if raw_log else ""
+
     failure = BuildFailure(
         org_id=org.id,
         repo_id=repo.id if repo else None,
@@ -199,7 +205,7 @@ async def ingest_failure(
         actor=actor,
         run_url=run_url,
         fingerprint=report.fingerprint,
-        signature=report.signature,
+        signature=redact_log_secrets(report.signature),
         category=report.category.value,
         subcategory=report.subcategory,
         root_cause=report.root_cause,
@@ -211,12 +217,12 @@ async def ingest_failure(
         rule_id=report.rule_id,
         exit_code=report.exit_code,
         failing_tests_json=json.dumps(report.failing_tests),
-        evidence_json=json.dumps([e.to_dict() for e in report.evidence]),
+        evidence_json=json.dumps(safe_evidence),
         suggested_actions_json=json.dumps(report.suggested_actions),
         is_flaky=report.is_flaky,
         flakiness_score=report.flakiness_score,
         estimated_minutes_saved=report.estimated_minutes_saved,
-        raw_log_excerpt=raw_log[-6000:] if raw_log else "",
+        raw_log_excerpt=safe_excerpt,
         created_at=now_ts,
     )
     db.add(failure)
@@ -481,13 +487,16 @@ async def send_roi_digest_notifications(
 
     delivered = 0
     for ch_type, url in targets:
+        ok, _ = validate_outbound_webhook_url(url, resolve_dns=True)
+        if not ok:
+            continue
         payload = (
             {"text": f"*{digest['subject']}*\n\n{digest['markdown']}"}
             if ch_type == "slack"
-            else {"event": "roi_digest.weekly", **digest}
+            else {"event": "ci_digest.summary", **digest}
         )
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 resp = await client.post(url, json=payload)
                 if 200 <= resp.status_code < 300:
                     delivered += 1

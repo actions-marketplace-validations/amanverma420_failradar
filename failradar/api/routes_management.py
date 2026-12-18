@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import re
+import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -21,7 +21,11 @@ from failradar.saas.billing import (
 )
 from failradar.saas.database import get_db
 from failradar.saas.models import AlertRule, ApiKey, AuditLog, CustomRule, Repository, utcnow
-from failradar.saas.security import generate_api_key
+from failradar.saas.security import (
+    generate_api_key,
+    validate_outbound_webhook_url,
+    validate_safe_regex,
+)
 from failradar.saas.service import record_audit
 
 router = APIRouter(prefix="/api/v1", tags=["Management & Billing"])
@@ -304,6 +308,10 @@ def create_alert(
     if not plan.slack_alerts_enabled:
         raise HTTPException(status_code=402, detail="Slack & Webhook alerts require Pro plan or higher.")
 
+    ok_url, url_err = validate_outbound_webhook_url(payload.webhook_url)
+    if not ok_url:
+        raise HTTPException(status_code=400, detail=url_err)
+
     rule = AlertRule(
         org_id=auth.org.id,
         name=payload.name.strip(),
@@ -405,6 +413,26 @@ def update_org_settings(
     }
 
 
+@router.post("/org/rotate-webhook-secret")
+def rotate_webhook_secret(
+    auth: AuthContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Rotate the organization's inbound CI webhook signing secret."""
+    auth.org.webhook_secret = f"whsec_{secrets.token_hex(24)}"
+    record_audit(
+        db,
+        org_id=auth.org.id,
+        actor_email=auth.actor_email,
+        action="org.webhook_secret_rotated",
+        resource_type="organization",
+        resource_id=auth.org.id,
+        detail={"rotated": True},
+    )
+    db.commit()
+    return {"webhook_secret": auth.org.webhook_secret}
+
+
 # --- Custom Organization Classifier Rules (Team / Enterprise) ---
 @router.get("/custom-rules")
 def list_custom_rules(auth: AuthContext = Depends(get_auth_context), db: Session = Depends(get_db)):
@@ -448,10 +476,9 @@ def create_custom_rule(
             status_code=402,
             detail="Custom organization classifier rules require the Team or Enterprise plan.",
         )
-    try:
-        re.compile(payload.pattern)
-    except re.error as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid regex pattern: {exc}") from exc
+    ok_rx, rx_err = validate_safe_regex(payload.pattern)
+    if not ok_rx:
+        raise HTTPException(status_code=400, detail=rx_err)
 
     rule = CustomRule(
         org_id=auth.org.id,
