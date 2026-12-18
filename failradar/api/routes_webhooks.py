@@ -10,7 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from failradar.adapters import (
+    AWSCodeBuildAdapter,
     AzureDevOpsAdapter,
+    BitbucketAdapter,
+    BuildkiteAdapter,
     CircleCIAdapter,
     GitHubActionsAdapter,
     GitLabCIAdapter,
@@ -422,6 +425,165 @@ async def azure_devops_webhook(
         return {"status": "ignored", "reason": "Not a failed Azure DevOps build event"}
 
     raw_log = await adapter.fetch_logs(event) or f"Azure DevOps build '{event.job_name}' failed."
+    try:
+        failure, report = await ingest_failure(
+            db,
+            org,
+            raw_log=raw_log,
+            repo_name=event.repo_full_name,
+            provider=event.provider,
+            run_id=event.run_id,
+            job_id=event.job_id,
+            job_name=event.job_name,
+            branch=event.branch,
+            commit_sha=event.commit_sha,
+            actor=event.actor,
+            run_url=event.run_url,
+            background_tasks=background_tasks,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+
+    return {
+        "status": "analyzed",
+        "failure_id": failure.id,
+        "category": report.category.value,
+        "retry_safe": report.retry_safe,
+    }
+
+
+@router.post("/bitbucket/{org_slug}")
+async def bitbucket_webhook(
+    org_slug: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    org = _get_org_by_slug(db, org_slug)
+    raw_body = await request.body()
+    headers = dict(request.headers)
+    adapter = BitbucketAdapter()
+    if not org.webhook_secret or not adapter.verify_signature(raw_body, headers, org.webhook_secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing Bitbucket webhook signature")
+
+    payload = json.loads(raw_body.decode("utf-8") or "{}")
+    event_id = headers.get("x-request-uuid") or headers.get("X-Request-UUID") or ""
+    if event_id and not claim_webhook_idempotency(
+        db, provider="bitbucket", event_key=f"{org.slug}:{event_id}", event_type=headers.get("x-event-key", "")
+    ):
+        return {"status": "duplicate_ignored", "event_id": event_id}
+
+    event = adapter.parse_webhook(payload, headers)
+    if event is None or event.status != "failed":
+        return {"status": "ignored", "reason": "Not a failed Bitbucket pipeline event"}
+
+    raw_log = await adapter.fetch_logs(event) or f"Bitbucket Pipeline '{event.job_name}' failed on {event.repo_full_name}."
+    try:
+        failure, report = await ingest_failure(
+            db,
+            org,
+            raw_log=raw_log,
+            repo_name=event.repo_full_name,
+            provider=event.provider,
+            run_id=event.run_id,
+            job_id=event.job_id,
+            job_name=event.job_name,
+            branch=event.branch,
+            commit_sha=event.commit_sha,
+            actor=event.actor,
+            run_url=event.run_url,
+            background_tasks=background_tasks,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+
+    return {
+        "status": "analyzed",
+        "failure_id": failure.id,
+        "category": report.category.value,
+        "retry_safe": report.retry_safe,
+    }
+
+
+@router.post("/buildkite/{org_slug}")
+async def buildkite_webhook(
+    org_slug: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    org = _get_org_by_slug(db, org_slug)
+    raw_body = await request.body()
+    headers = dict(request.headers)
+    adapter = BuildkiteAdapter()
+    if not org.webhook_secret or not adapter.verify_signature(raw_body, headers, org.webhook_secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing Buildkite webhook signature")
+
+    payload = json.loads(raw_body.decode("utf-8") or "{}")
+    event_id = headers.get("x-buildkite-event-id") or str((payload.get("build") or {}).get("id") or "")
+    if event_id and not claim_webhook_idempotency(
+        db, provider="buildkite", event_key=f"{org.slug}:{event_id}", event_type=str(payload.get("event") or "")
+    ):
+        return {"status": "duplicate_ignored", "event_id": event_id}
+
+    event = adapter.parse_webhook(payload, headers)
+    if event is None or event.status != "failed":
+        return {"status": "ignored", "reason": "Not a failed Buildkite build/job event"}
+
+    raw_log = await adapter.fetch_logs(event) or f"Buildkite job '{event.job_name}' failed on {event.repo_full_name}."
+    try:
+        failure, report = await ingest_failure(
+            db,
+            org,
+            raw_log=raw_log,
+            repo_name=event.repo_full_name,
+            provider=event.provider,
+            run_id=event.run_id,
+            job_id=event.job_id,
+            job_name=event.job_name,
+            branch=event.branch,
+            commit_sha=event.commit_sha,
+            actor=event.actor,
+            run_url=event.run_url,
+            background_tasks=background_tasks,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+
+    return {
+        "status": "analyzed",
+        "failure_id": failure.id,
+        "category": report.category.value,
+        "retry_safe": report.retry_safe,
+    }
+
+
+@router.post("/codebuild/{org_slug}")
+async def aws_codebuild_webhook(
+    org_slug: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    org = _get_org_by_slug(db, org_slug)
+    raw_body = await request.body()
+    headers = dict(request.headers)
+    adapter = AWSCodeBuildAdapter()
+    if not org.webhook_secret or not adapter.verify_signature(raw_body, headers, org.webhook_secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing AWS CodeBuild webhook token")
+
+    payload = json.loads(raw_body.decode("utf-8") or "{}")
+    event_id = str(payload.get("id") or (payload.get("detail") or {}).get("build-id") or "")
+    if event_id and not claim_webhook_idempotency(
+        db, provider="aws_codebuild", event_key=f"{org.slug}:{event_id}", event_type=str(payload.get("detail-type") or "")
+    ):
+        return {"status": "duplicate_ignored", "event_id": event_id}
+
+    event = adapter.parse_webhook(payload, headers)
+    if event is None or event.status != "failed":
+        return {"status": "ignored", "reason": "Not a failed AWS CodeBuild event"}
+
+    raw_log = await adapter.fetch_logs(event) or f"AWS CodeBuild project '{event.job_name}' failed."
     try:
         failure, report = await ingest_failure(
             db,

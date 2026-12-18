@@ -29,14 +29,18 @@ _DUMMY_SCRYPT_HASH = (
 
 # Common credential / secret token patterns scrubbed from logs before DB persistence or LLM calls
 LOG_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "<REDACTED_PRIVATE_KEY>"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b"), "<REDACTED_GITHUB_TOKEN>"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "<REDACTED_GITHUB_PAT>"),
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{12,}\b"), "<REDACTED_SLACK_TOKEN>"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "<REDACTED_GOOGLE_KEY>"),
     (re.compile(r"\bsk-(?:live|test|proj)?-?[A-Za-z0-9_-]{16,}\b"), "<REDACTED_API_KEY>"),
     (re.compile(r"\b(?:dodo_live|dodo_test|rzp_live|rzp_test)_[A-Za-z0-9_.-]{10,}\b"), "<REDACTED_PAYMENT_KEY>"),
     (re.compile(r"\bfr_live_[A-Za-z0-9_-]{16,}\b"), "<REDACTED_FAILRADAR_KEY>"),
     (re.compile(r"\bpypi-[A-Za-z0-9_-]{20,}\b"), "<REDACTED_PYPI_TOKEN>"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "<REDACTED_AWS_KEY>"),
-    (re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{20,}\b", re.IGNORECASE), "Bearer <REDACTED_TOKEN>"),
+    (re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}\b", re.IGNORECASE), "Bearer <REDACTED_TOKEN>"),
+    (re.compile(r"(?i)(https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?)://([^:\s/@]+):([^@\s/]+)@"), r"\1://\2:<REDACTED>@"),
     (
         re.compile(r"(?i)(\b(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)\s*[=:]\s*['\"]?)([^\s'\"]{6,})"),
         r"\1<REDACTED>",

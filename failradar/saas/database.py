@@ -61,6 +61,11 @@ def _ensure_column_migrations() -> None:
         if "max_auto_retries" not in cols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE repositories ADD COLUMN max_auto_retries INTEGER NOT NULL DEFAULT 2"))
+    if "organizations" in tables:
+        cols = {c["name"] for c in inspector.get_columns("organizations")}
+        if "retention_days_override" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE organizations ADD COLUMN retention_days_override INTEGER"))
 
 
 def get_db() -> Generator[Session, None, None]:

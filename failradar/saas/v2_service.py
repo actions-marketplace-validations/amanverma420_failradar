@@ -7,7 +7,7 @@ import io
 import json
 import re
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import timedelta, timezone
 from typing import Any
 
 from sqlalchemy import asc, delete, desc, func, select
@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from failradar.config import get_settings
 from failradar.core.junit import parse_junit_xml
+from failradar.core.llm_fallback import redact_secrets
 from failradar.core.models import AnalysisReport
 from failradar.saas.billing import get_plan
 from failradar.saas.models import (
@@ -229,9 +230,12 @@ def compute_flaky_test_intelligence(
 
 
 def purge_org_expired_data(db: Session, org: Organization, *, actor_email: str = "system@retention") -> dict[str, Any]:
-    """Delete BuildFailure and TestExecution records older than the org's subscription retention window."""
+    """Delete BuildFailure and TestExecution records older than the org's retention window."""
     plan = get_plan(org.plan_tier)
-    cutoff = utcnow() - timedelta(days=plan.retention_days)
+    effective_days = plan.retention_days
+    if org.retention_days_override is not None and org.retention_days_override > 0:
+        effective_days = min(org.retention_days_override, plan.retention_days)
+    cutoff = utcnow() - timedelta(days=effective_days)
 
     del_failures = db.execute(
         delete(BuildFailure).where(BuildFailure.org_id == org.id, BuildFailure.created_at < cutoff)
@@ -248,7 +252,7 @@ def purge_org_expired_data(db: Session, org: Organization, *, actor_email: str =
         resource_type="organization",
         resource_id=org.id,
         detail={
-            "retention_days": plan.retention_days,
+            "retention_days": effective_days,
             "failures_deleted": del_failures,
             "test_executions_deleted": del_tests,
         },
@@ -256,7 +260,7 @@ def purge_org_expired_data(db: Session, org: Organization, *, actor_email: str =
     db.commit()
     return {
         "org_slug": org.slug,
-        "retention_days": plan.retention_days,
+        "retention_days": effective_days,
         "failures_deleted": del_failures,
         "test_executions_deleted": del_tests,
     }
@@ -308,7 +312,7 @@ def export_org_data_bundle(db: Session, org: Organization) -> dict[str, Any]:
                 "commit_sha": f.commit_sha,
                 "fingerprint": f.fingerprint,
                 "category": f.category,
-                "root_cause": f.root_cause,
+                "root_cause": redact_secrets(f.root_cause),
                 "retry_safe": f.retry_safe,
                 "created_at": f.created_at.isoformat() if f.created_at else None,
             }
@@ -625,7 +629,7 @@ def export_failures_csv(failures: list[BuildFailure]) -> str:
                 _csv_safe(f.commit_sha),
                 _csv_safe(f.category),
                 _csv_safe(f.subcategory),
-                _csv_safe(f.root_cause),
+                _csv_safe(redact_secrets(f.root_cause)),
                 round(f.confidence, 3),
                 f.retry_safe,
                 _csv_safe(f.owner_team),
@@ -633,3 +637,208 @@ def export_failures_csv(failures: list[BuildFailure]) -> str:
             ]
         )
     return buf.getvalue()
+
+
+def export_audit_logs_csv(logs: list[AuditLog]) -> str:
+    """Export organization audit logs as formula-injection-safe, secret-scrubbed CSV."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["id", "created_at", "actor_email", "action", "resource_type", "resource_id", "detail"])
+    for a in logs:
+        writer.writerow(
+            [
+                _csv_safe(a.id),
+                _csv_safe(a.created_at.isoformat() if a.created_at else ""),
+                _csv_safe(a.actor_email),
+                _csv_safe(a.action),
+                _csv_safe(a.resource_type),
+                _csv_safe(a.resource_id),
+                _csv_safe(redact_secrets(a.detail_json or "{}")),
+            ]
+        )
+    return buf.getvalue()
+
+
+_SIM_TOKEN_RE = re.compile(r"[a-z0-9_./:-]{3,}")
+_STOP_TOKENS = frozenset({"the", "and", "for", "with", "from", "that", "this", "failed", "error", "exit", "code", "line"})
+
+
+def _tokenize_failure(f: BuildFailure) -> set[str]:
+    ev_text = " ".join(e.get("content", "") for e in json.loads(f.evidence_json or "[]")[:5])
+    blob = f"{f.category} {f.subcategory} {f.root_cause} {f.signature} {ev_text}".lower()
+    return {t for t in _SIM_TOKEN_RE.findall(blob) if t not in _STOP_TOKENS}
+
+
+def find_semantically_similar_failures(
+    db: Session,
+    org_id: str,
+    target: BuildFailure,
+    *,
+    limit: int = 8,
+    min_score: float = 0.2,
+) -> list[dict[str, Any]]:
+    """Find historically similar incidents even when wording or fingerprint differs (token-Jaccard + category signal)."""
+    candidates = db.scalars(
+        select(BuildFailure)
+        .where(BuildFailure.org_id == org_id, BuildFailure.id != target.id)
+        .order_by(desc(BuildFailure.created_at))
+        .limit(250)
+    ).all()
+
+    target_tokens = _tokenize_failure(target)
+    if not target_tokens:
+        return []
+
+    scored: list[tuple[float, BuildFailure]] = []
+    for cand in candidates:
+        cand_tokens = _tokenize_failure(cand)
+        if not cand_tokens:
+            continue
+        inter = len(target_tokens & cand_tokens)
+        union = len(target_tokens | cand_tokens)
+        jaccard = inter / union if union else 0.0
+        bonus = 0.15 if cand.category == target.category else 0.0
+        bonus += 0.1 if cand.subcategory == target.subcategory else 0.0
+        score = min(1.0, jaccard + bonus)
+        if score >= min_score:
+            scored.append((score, cand))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [
+        {
+            "id": c.id,
+            "similarity_pct": round(score * 100.0, 1),
+            "same_fingerprint": c.fingerprint == target.fingerprint,
+            "repo_name": c.repo_name,
+            "job_name": c.job_name,
+            "branch": c.branch,
+            "category": c.category,
+            "root_cause": redact_secrets(c.root_cause),
+            "fingerprint": c.fingerprint,
+            "retry_safe": c.retry_safe,
+            "created_at": c.created_at.isoformat() if c.created_at else None,
+        }
+        for score, c in scored[:limit]
+    ]
+
+
+def compute_failure_predictions_and_insights(db: Session, org_id: str, *, days: int = 30) -> dict[str, Any]:
+    """Compute real historical job failure risk scores, repo reliability, team ownership, and 7x24 heatmap."""
+    now = utcnow()
+    since = now - timedelta(days=days)
+    recent_cutoff = now - timedelta(days=7)
+
+    failures = db.scalars(
+        select(BuildFailure)
+        .where(BuildFailure.org_id == org_id, BuildFailure.created_at >= since)
+        .order_by(desc(BuildFailure.created_at))
+        .limit(2000)
+    ).all()
+
+    test_runs = db.scalars(
+        select(TestExecution)
+        .where(TestExecution.org_id == org_id, TestExecution.created_at >= since)
+        .limit(5000)
+    ).all()
+
+    by_job: dict[tuple[str, str], list[BuildFailure]] = defaultdict(list)
+    by_repo: dict[str, list[BuildFailure]] = defaultdict(list)
+    by_owner: dict[str, dict[str, Any]] = {}
+    heatmap = [[0 for _ in range(24)] for _ in range(7)]  # [weekday 0=Mon..6=Sun][hour 0..23]
+
+    for f in failures:
+        by_job[(f.repo_name, f.job_name)].append(f)
+        by_repo[f.repo_name].append(f)
+
+        owner = f.owner_team or "Application Dev"
+        if owner not in by_owner:
+            by_owner[owner] = {"owner_team": owner, "total": 0, "retry_safe": 0, "flaky": 0, "non_code": 0}
+        by_owner[owner]["total"] += 1
+        if f.retry_safe:
+            by_owner[owner]["retry_safe"] += 1
+        if f.is_flaky or f.category == "flaky_test":
+            by_owner[owner]["flaky"] += 1
+        if f.category in ("infrastructure", "flaky_test", "dependency"):
+            by_owner[owner]["non_code"] += 1
+
+        if f.created_at:
+            dt = f.created_at if f.created_at.tzinfo else f.created_at.replace(tzinfo=timezone.utc)
+            heatmap[dt.weekday()][dt.hour] += 1
+
+    # Job failure risk predictions based on actual failure velocity & flakiness
+    job_predictions: list[dict[str, Any]] = []
+    for (repo_name, job_name), items in by_job.items():
+        total = len(items)
+        recent_7d = 0
+        for it in items:
+            dt = it.created_at if (it.created_at and it.created_at.tzinfo) else (
+                it.created_at.replace(tzinfo=timezone.utc) if it.created_at else None
+            )
+            if dt and dt >= recent_cutoff:
+                recent_7d += 1
+        flaky_n = sum(1 for it in items if it.is_flaky or it.category == "flaky_test")
+        infra_n = sum(1 for it in items if it.category == "infrastructure")
+        # Risk score (0-100): weighted combination of frequency, 7-day recency, and instability
+        risk_score = min(
+            100.0,
+            round(min(45.0, total * 6.0) + min(35.0, recent_7d * 9.0) + min(20.0, (flaky_n + infra_n) * 4.0), 1),
+        )
+        top_cat = max({it.category for it in items}, key=lambda c: sum(1 for it in items if it.category == c))
+        job_predictions.append(
+            {
+                "repo_name": repo_name,
+                "job_name": job_name,
+                "failures_window": total,
+                "failures_last_7d": recent_7d,
+                "flaky_failures": flaky_n,
+                "dominant_category": top_cat,
+                "risk_score": risk_score,
+                "risk_level": "high" if risk_score >= 65 else ("medium" if risk_score >= 35 else "low"),
+            }
+        )
+    job_predictions.sort(key=lambda x: x["risk_score"], reverse=True)
+
+    # Repository reliability scores (combining failure counts + JUnit test pass rate when available)
+    tests_by_repo: dict[str, list[TestExecution]] = defaultdict(list)
+    for t in test_runs:
+        tests_by_repo[t.repo_name].append(t)
+
+    all_repo_names = sorted(set(by_repo.keys()) | set(tests_by_repo.keys()))
+    repo_reliability: list[dict[str, Any]] = []
+    for rname in all_repo_names:
+        r_fails = by_repo.get(rname, [])
+        r_tests = tests_by_repo.get(rname, [])
+        n_fails = len(r_fails)
+        non_code = sum(1 for f in r_fails if f.category in ("infrastructure", "flaky_test"))
+        if r_tests:
+            passed = sum(1 for t in r_tests if t.status == "passed")
+            pass_rate = round((passed / len(r_tests)) * 100.0, 1)
+            score = round(max(0.0, pass_rate - min(25.0, n_fails * 1.5)), 1)
+        else:
+            pass_rate = None
+            score = round(max(0.0, 100.0 - min(85.0, n_fails * 4.5 + non_code * 1.5)), 1)
+        repo_reliability.append(
+            {
+                "repo_name": rname,
+                "reliability_score": score,
+                "failures_count": n_fails,
+                "non_code_failures": non_code,
+                "junit_pass_rate_pct": pass_rate,
+                "junit_runs": len(r_tests),
+            }
+        )
+    repo_reliability.sort(key=lambda x: x["reliability_score"])
+
+    team_ownership = sorted(by_owner.values(), key=lambda x: x["total"], reverse=True)
+
+    return {
+        "window_days": days,
+        "total_failures_analyzed": len(failures),
+        "job_predictions": job_predictions[:20],
+        "repo_reliability": repo_reliability[:20],
+        "team_ownership": team_ownership,
+        "heatmap": {
+            "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            "matrix": heatmap,
+        },
+    }

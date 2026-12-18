@@ -38,7 +38,12 @@ jobs:
         if: steps.pytest.outcome == 'failure'
         run: exit 1
       - name: Run deterministic accuracy & latency benchmark
-        run: python benchmarks/run_benchmark.py
+        run: |
+          python benchmarks/run_benchmark.py
+          python benchmarks/load_test.py --workers 4 --iterations 100
+      - name: Secret pattern scan
+        run: |
+          python -c "import pathlib, re, sys; pat = re.compile(r'(ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|sk_live_[A-Za-z0-9]{20,})'); bad = [str(p) for p in pathlib.Path('failradar').rglob('*.py') if pat.search(p.read_text(encoding='utf-8', errors='ignore'))]; assert not bad, f'Potential leaked secret in {bad}'; print('Secret scan passed')"
       - name: Verify wheel includes web assets
         run: |
           python -m build --no-isolation
@@ -46,3 +51,16 @@ jobs:
       - name: Dependency vulnerability scan (pip-audit)
         continue-on-error: true
         run: pip-audit -r requirements.txt
+
+  container-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build container image
+        run: docker build -t failradar:ci .
+      - name: Scan container image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        continue-on-error: true
+        with:
+          image-ref: "failradar:ci"
+          severity: "CRITICAL,HIGH"

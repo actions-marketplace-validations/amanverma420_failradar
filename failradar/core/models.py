@@ -68,6 +68,8 @@ class AnalysisReport:
     estimated_minutes_saved: float = 20.0
     log_line_count: int = 0
     secondary_findings: list[dict[str, Any]] = field(default_factory=list)
+    timeline: list[dict[str, Any]] = field(default_factory=list)
+    remediation_patch: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -94,6 +96,8 @@ class AnalysisReport:
             "estimated_minutes_saved": self.estimated_minutes_saved,
             "log_line_count": self.log_line_count,
             "secondary_findings": self.secondary_findings,
+            "timeline": self.timeline,
+            "remediation_patch": self.remediation_patch,
             "metadata": self.metadata,
         }
 
@@ -165,6 +169,15 @@ class AnalysisReport:
             for snippet in self.evidence[:8]:
                 marker = ">>> " if snippet.highlight else "    "
                 lines.append(f"{marker}L{snippet.line_number}: {snippet.content}")
+            lines.append("```")
+            lines.append("</details>")
+            lines.append("")
+
+        if self.remediation_patch:
+            lines.append("<details><summary>Proposed Remediation (Human Review Required)</summary>")
+            lines.append("")
+            lines.append("```diff")
+            lines.append(self.remediation_patch)
             lines.append("```")
             lines.append("</details>")
             lines.append("")

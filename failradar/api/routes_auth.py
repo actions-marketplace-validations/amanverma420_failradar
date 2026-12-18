@@ -20,6 +20,12 @@ from failradar.config import get_settings
 from failradar.saas.billing import PLANS, get_active_billing_provider, get_org_usage
 from failradar.saas.database import get_db
 from failradar.saas.models import ApiKey, Membership, Organization, User
+from failradar.saas.oidc import (
+    build_oidc_authorize_url,
+    discover_oidc_endpoints,
+    exchange_oidc_code_for_userinfo,
+    is_oidc_configured,
+)
 from failradar.saas.security import (
     consume_oauth_exchange_code,
     create_access_token,
@@ -73,11 +79,108 @@ def list_auth_providers():
     billing_provider = get_active_billing_provider()
     return {
         "github_oauth_enabled": bool(settings.github_client_id and settings.github_client_secret),
+        "oidc_sso_enabled": is_oidc_configured(),
+        "oidc_provider_name": settings.oidc_provider_name or "SSO",
         "llm_fallback_enabled": bool(settings.llm_provider and settings.llm_api_key),
         "llm_provider": settings.llm_provider or None,
         "billing_provider": billing_provider,
         "stripe_live": billing_provider != "sandbox",
     }
+
+
+@router.get("/auth/oidc")
+async def oidc_sso_start():
+    """Start Enterprise OIDC SSO flow (Okta, Entra ID, Google Workspace, Auth0)."""
+    if not is_oidc_configured():
+        raise HTTPException(
+            status_code=501,
+            detail="OIDC SSO is not configured. Set FAILRADAR_OIDC_ISSUER_URL, FAILRADAR_OIDC_CLIENT_ID, and FAILRADAR_OIDC_CLIENT_SECRET.",
+        )
+    settings = get_settings()
+    try:
+        doc = await discover_oidc_endpoints()
+        auth_endpoint = doc["authorization_endpoint"]
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OIDC discovery failed: {exc}") from exc
+
+    now = datetime.now(timezone.utc)
+    state_token = jwt.encode(
+        {
+            "purpose": "oidc_sso",
+            "nonce": secrets.token_hex(8),
+            "exp": int((now + timedelta(minutes=10)).timestamp()),
+        },
+        settings.secret_key,
+        algorithm="HS256",
+    )
+    return RedirectResponse(url=build_oidc_authorize_url(auth_endpoint, state=state_token), status_code=302)
+
+
+@router.get("/auth/oidc/callback")
+async def oidc_sso_callback(
+    code: str = Query(...),
+    state: str = Query(...),
+    db: Session = Depends(get_db),
+):
+    """Complete OIDC SSO flow and issue a one-time exchange code."""
+    if not is_oidc_configured():
+        raise HTTPException(status_code=501, detail="OIDC SSO is not configured")
+    settings = get_settings()
+    try:
+        st = jwt.decode(state, settings.secret_key, algorithms=["HS256"])
+        if st.get("purpose") != "oidc_sso":
+            raise HTTPException(status_code=400, detail="Invalid OIDC state")
+    except jwt.PyJWTError as exc:
+        raise HTTPException(status_code=400, detail="Invalid or expired OIDC state") from exc
+
+    try:
+        userinfo = await exchange_oidc_code_for_userinfo(code)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OIDC token/userinfo exchange failed: {exc}") from exc
+
+    email = str(userinfo.get("email") or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="OIDC provider did not return an email claim")
+    full_name = str(userinfo.get("name") or email.split("@")[0])[:120]
+
+    user = db.scalar(select(User).where(User.email == email))
+    if not user:
+        domain = email.split("@")[-1].split(".")[0] or "enterprise"
+        org_name = f"{domain.title()} Workspace"
+        base_slug = _slugify(org_name)
+        slug = base_slug
+        c = 1
+        while db.scalar(select(Organization).where(Organization.slug == slug)):
+            c += 1
+            slug = f"{base_slug}-{c}"
+        org = Organization(name=org_name, slug=slug, plan_tier="free")
+        db.add(org)
+        db.flush()
+        user = User(email=email, full_name=full_name, password_hash=hash_password(secrets.token_urlsafe(24)))
+        db.add(user)
+        db.flush()
+        db.add(Membership(user_id=user.id, org_id=org.id, role="owner"))
+        record_audit(
+            db,
+            org_id=org.id,
+            actor_email=email,
+            action="user.oidc_registered",
+            resource_type="user",
+            resource_id=user.id,
+            detail={"provider": settings.oidc_provider_name},
+        )
+        db.commit()
+        role = "owner"
+    else:
+        membership = db.scalar(select(Membership).where(Membership.user_id == user.id))
+        org = db.get(Organization, membership.org_id) if membership else None
+        if not org:
+            raise HTTPException(status_code=403, detail="Account has no workspace attached")
+        role = membership.role
+
+    access_token = create_access_token(user.id, org.id, user.email, role, token_version=user.token_version)
+    exchange_code = issue_oauth_exchange_code({"access_token": access_token, "token_type": "bearer"})
+    return RedirectResponse(url=f"/?oauth_code={exchange_code}", status_code=302)
 
 
 @router.get("/auth/github")

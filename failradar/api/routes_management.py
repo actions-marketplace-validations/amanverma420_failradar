@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -27,6 +27,7 @@ from failradar.saas.security import (
     validate_safe_regex,
 )
 from failradar.saas.service import record_audit
+from failradar.saas.v2_service import export_audit_logs_csv
 
 router = APIRouter(prefix="/api/v1", tags=["Management & Billing"])
 
@@ -39,7 +40,7 @@ class CreateApiKeyRequest(BaseModel):
 class CreateRepoRequest(BaseModel):
     provider: str = Field(
         default="github_actions",
-        pattern="^(github_actions|gitlab_ci|jenkins|circleci|azure_devops|generic)$",
+        pattern="^(github_actions|gitlab_ci|jenkins|circleci|azure_devops|bitbucket|buildkite|aws_codebuild|generic)$",
     )
     full_name: str = Field(..., min_length=2, max_length=255)
     default_branch: str = "main"
@@ -69,6 +70,7 @@ class CheckoutRequest(BaseModel):
 class OrgSettingsRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
     engineer_hourly_rate: float | None = Field(default=None, ge=10.0, le=500.0)
+    retention_days_override: int | None = Field(default=None, ge=1, le=3650)
 
 
 class CreateCustomRuleRequest(BaseModel):
@@ -418,6 +420,14 @@ def update_org_settings(
         auth.org.name = payload.name.strip()
     if payload.engineer_hourly_rate is not None:
         auth.org.engineer_hourly_rate = payload.engineer_hourly_rate
+    if payload.retention_days_override is not None:
+        plan = get_plan(auth.org.plan_tier)
+        if payload.retention_days_override > plan.retention_days:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Retention override ({payload.retention_days_override}d) exceeds your {plan.name} plan maximum ({plan.retention_days}d).",
+            )
+        auth.org.retention_days_override = payload.retention_days_override
     record_audit(
         db,
         org_id=auth.org.id,
@@ -425,13 +435,18 @@ def update_org_settings(
         action="org.settings_updated",
         resource_type="organization",
         resource_id=auth.org.id,
-        detail={"name": auth.org.name, "engineer_hourly_rate": auth.org.engineer_hourly_rate},
+        detail={
+            "name": auth.org.name,
+            "engineer_hourly_rate": auth.org.engineer_hourly_rate,
+            "retention_days_override": auth.org.retention_days_override,
+        },
     )
     db.commit()
     return {
         "id": auth.org.id,
         "name": auth.org.name,
         "engineer_hourly_rate": auth.org.engineer_hourly_rate,
+        "retention_days_override": auth.org.retention_days_override,
     }
 
 
@@ -585,6 +600,26 @@ def get_github_app_manifest(auth: AuthContext = Depends(get_auth_context)):
 
 
 # --- Audit Logs ---
+@router.get("/audit-logs/export.csv")
+def export_audit_logs_csv_endpoint(
+    limit: int = Query(default=500, ge=1, le=2000),
+    auth: AuthContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    logs = db.scalars(
+        select(AuditLog)
+        .where(AuditLog.org_id == auth.org.id)
+        .order_by(desc(AuditLog.created_at))
+        .limit(limit)
+    ).all()
+    csv_text = export_audit_logs_csv(logs)
+    return Response(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="failradar-audit-{auth.org.slug}.csv"'},
+    )
+
+
 @router.get("/audit-logs")
 def list_audit_logs(
     limit: int = Query(default=50, ge=1, le=200),

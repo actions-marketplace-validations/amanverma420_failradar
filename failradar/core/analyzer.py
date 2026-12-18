@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from functools import lru_cache
+
 from failradar.core.fingerprint import (
     compute_fingerprint,
     extract_evidence,
@@ -15,6 +18,78 @@ from failradar.core.normalizer import normalize_log
 from failradar.core.rules import CLASSIFICATION_RULES, ClassificationRule
 
 MAX_SCAN_LINES = 6000
+
+_TS_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?|\[\d{2}:\d{2}:\d{2}\])\s*(.*)$")
+_STAGE_EVENT_RE = re.compile(
+    r"(?:##\[group\]|##\[error\]|Step\s+\d+/\d+|^\s*\$\s+|^\s*>\s+|ERROR|FATAL|FAIL\b|Exception|Traceback|exit code\s+[1-9])",
+    re.IGNORECASE,
+)
+
+
+@lru_cache(maxsize=512)
+def compile_cached_regex(pattern: str) -> re.Pattern[str]:
+    """Cache compiled regular expressions for custom organization and repository rules."""
+    return re.compile(pattern, re.IGNORECASE | re.DOTALL)
+
+
+def extract_root_cause_timeline(
+    raw_log: str,
+    normalized_lines: list[str],
+    primary_line_idx: int | None = None,
+    max_events: int = 10,
+) -> list[dict[str, object]]:
+    """Build a chronological sequence of key CI stages, warnings, and failure events."""
+    raw_lines = raw_log.splitlines()
+    if len(raw_lines) > MAX_SCAN_LINES:
+        raw_lines = raw_lines[:1000] + raw_lines[-(MAX_SCAN_LINES - 1000) :]
+
+    events: list[dict[str, object]] = []
+    seen_msgs: set[str] = set()
+    for idx, line in enumerate(raw_lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        is_primary = primary_line_idx is not None and idx == primary_line_idx
+        if not is_primary and not _STAGE_EVENT_RE.search(stripped):
+            continue
+
+        ts = ""
+        msg = stripped
+        m = _TS_PREFIX_RE.match(stripped)
+        if m:
+            ts = m.group(1).strip("[]")
+            msg = m.group(2).strip()
+        msg = redact_secrets(msg)[:200]
+        if not msg or msg in seen_msgs:
+            continue
+        seen_msgs.add(msg)
+
+        kind = "error" if (is_primary or re.search(r"error|fatal|fail|exception|traceback|exit code", msg, re.I)) else "stage"
+        events.append(
+            {
+                "line_number": idx + 1,
+                "timestamp": ts,
+                "kind": kind,
+                "message": msg,
+                "is_primary": is_primary,
+            }
+        )
+        if len(events) >= max_events and primary_line_idx is None:
+            break
+
+    # Ensure primary failure line is always included if present
+    if primary_line_idx is not None and primary_line_idx < len(normalized_lines):
+        if not any(e["is_primary"] for e in events):
+            events.append(
+                {
+                    "line_number": primary_line_idx + 1,
+                    "timestamp": "",
+                    "kind": "error",
+                    "message": redact_secrets(normalized_lines[primary_line_idx])[:200],
+                    "is_primary": True,
+                }
+            )
+    return events[:max_events]
 
 
 class FailureAnalyzer:
@@ -164,6 +239,8 @@ class FailureAnalyzer:
                 "Primary error looks transient, but a secondary deterministic failure was also detected in this build."
             )
 
+        timeline = extract_root_cause_timeline(raw_log, lines, primary_line_idx=matched_line_idx)
+
         return AnalysisReport(
             fingerprint=fingerprint,
             signature=signature,
@@ -187,6 +264,7 @@ class FailureAnalyzer:
             estimated_minutes_saved=est_saved,
             log_line_count=total_line_count,
             secondary_findings=secondary_findings,
+            timeline=timeline,
             metadata={"job_name": job_name, "provider": provider},
         )
 

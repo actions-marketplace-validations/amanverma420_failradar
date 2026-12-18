@@ -1,0 +1,7 @@
+- id: failradar-validate-config
+  name: Validate FailRadar repository config (.failradar.yml)
+  description: Verify .failradar.yml / .failradar.json custom rules and ReDoS regex safety
+  entry: failradar validate-config
+  language: python
+  files: ^\.failradar\.(yml|yaml|json)$
+  pass_filenames: false

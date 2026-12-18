@@ -291,5 +291,68 @@ def purge_retention_cmd() -> None:
         db.close()
 
 
+@cli.command("replay")
+@click.argument("directory", type=click.Path(exists=True, file_okay=False, dir_okay=True))
+@click.option("--format", "output_format", type=click.Choice(["text", "json"]), default="text")
+@click.option("--config", "config_path", default="", help="Optional path to .failradar.yml/.json directory")
+def replay_cmd(directory: str, output_format: str, config_path: str) -> None:
+    """Replay and classify all local .log/.txt CI files inside a directory."""
+    from failradar.core.repo_config import load_repo_config
+
+    base = Path(directory)
+    cfg_dir = Path(config_path).parent if (config_path and Path(config_path).is_file()) else (Path(config_path) if config_path else base)
+    _cfg_data, custom_rules = load_repo_config(cfg_dir)
+    analyzer = FailureAnalyzer(custom_rules=custom_rules) if custom_rules else FailureAnalyzer()
+    log_files = sorted([p for p in base.rglob("*") if p.is_file() and p.suffix.lower() in (".log", ".txt")])
+    if not log_files:
+        click.echo(f"No .log or .txt files found in {base}")
+        return
+
+    results = []
+    for p in log_files:
+        raw = p.read_text(encoding="utf-8", errors="replace")
+        rep = analyzer.analyze(raw, job_name=p.stem)
+        results.append(
+            {
+                "file": str(p.relative_to(base)),
+                "category": rep.category.value,
+                "subcategory": rep.subcategory,
+                "root_cause": rep.root_cause,
+                "retry_safe": rep.retry_safe,
+                "confidence": round(rep.confidence, 3),
+                "fingerprint": rep.fingerprint,
+            }
+        )
+
+    if output_format == "json":
+        click.echo(json.dumps({"count": len(results), "results": results}, indent=2))
+        return
+
+    for item in results:
+        retry_lbl = "RETRY-SAFE" if item["retry_safe"] else "FIX-REQ"
+        click.echo(f"[{item['category']:14s}] [{retry_lbl:10s}] {item['file']} -> {item['root_cause']}")
+
+
+@cli.command("validate-config")
+@click.option("--config", "config_path", default="", help="Path to .failradar.yml or .failradar.json")
+def validate_config_cmd(config_path: str) -> None:
+    """Validate repository .failradar.yml / .failradar.json custom rules and regex safety."""
+    from failradar.core.repo_config import load_repo_config
+    from failradar.saas.security import validate_safe_regex
+
+    target = Path(config_path) if config_path else Path.cwd()
+    cfg_dir = target.parent if target.is_file() else target
+    cfg_data, custom_rules = load_repo_config(cfg_dir)
+    if not cfg_data and not custom_rules:
+        click.echo("No .failradar.yml or .failradar.json found.")
+        return
+    for r in custom_rules:
+        for pat in r.patterns:
+            ok, err = validate_safe_regex(pat.pattern)
+            if not ok:
+                raise click.ClickException(f"Unsafe regex in rule '{r.rule_id}': {err}")
+    click.echo(f"Valid FailRadar config ({cfg_dir}): {len(custom_rules)} custom rule(s) verified.")
+
+
 if __name__ == "__main__":
     cli()

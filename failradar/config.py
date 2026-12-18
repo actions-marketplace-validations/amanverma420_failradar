@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     github_app_private_key: str = ""  # Raw PEM or base64-encoded PEM
     github_app_slug: str = "failradar"
 
+    # Enterprise OIDC SSO (Okta, Google Workspace, Microsoft Entra ID, Auth0, Keycloak)
+    oidc_provider_name: str = "SSO"
+    oidc_issuer_url: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_scopes: str = "openid email profile"
+
     # Prometheus /metrics optional bearer token protection
     metrics_token: str = ""
 

@@ -4,9 +4,11 @@ const state = {
   token: localStorage.getItem("failradar_token") || null,
   me: null,
   plans: [],
-  providers: { github_oauth_enabled: false, llm_fallback_enabled: false, llm_provider: null, stripe_live: false },
+  providers: { github_oauth_enabled: false, oidc_sso_enabled: false, oidc_provider_name: "SSO", llm_fallback_enabled: false, llm_provider: null, stripe_live: false },
   authMode: "login",
   activeTab: "overview",
+  compareIds: [],
+  liveTimer: null,
 };
 
 const CAT_BADGE = {
@@ -136,6 +138,11 @@ async function init() {
 async function loadAuthProviders() {
   try {
     state.providers = await api("/api/v1/auth/providers");
+    const oidcBtn = document.getElementById("oidc-sso-btn");
+    if (oidcBtn) {
+      oidcBtn.classList.toggle("hidden", !state.providers.oidc_sso_enabled);
+      oidcBtn.textContent = `Continue with ${state.providers.oidc_provider_name || "Enterprise SSO"}`;
+    }
   } catch {
     // defaults remain
   }
@@ -465,6 +472,7 @@ async function loadOverview() {
     renderCategoryBars(data.by_category || {}, s.total_failures || 1);
     renderOverviewClusters(data.top_clusters || []);
     renderOverviewFlaky(data.top_flaky_tests || [], data.by_repo || []);
+    await loadPredictionsAndCalibration();
   } catch (e) {
     toast(e.message, "error");
   }
@@ -584,6 +592,7 @@ function renderOverviewFlaky(flakyTests, byRepo) {
 
 /* ==================== FAILURES TABLE & DETAIL ==================== */
 async function loadFailures() {
+  renderSavedFilters();
   const params = new URLSearchParams();
   const s = document.getElementById("filter-search")?.value?.trim();
   const c = document.getElementById("filter-category")?.value;
@@ -595,13 +604,16 @@ async function loadFailures() {
   const data = await api(`/api/v1/failures?${params.toString()}`);
   const tbody = document.getElementById("failures-tbody");
   if (!data.failures.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-state">No CI failures match these filters.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No CI failures match these filters.</td></tr>`;
     return;
   }
   tbody.innerHTML = data.failures
     .map(
       (f) => `
       <tr onclick="openFailureDetail('${f.id}')">
+        <td onclick="event.stopPropagation()">
+          <input type="checkbox" ${state.compareIds.includes(f.id) ? "checked" : ""} onchange="toggleCompareSelection('${f.id}', this.checked)" aria-label="Select for comparison" />
+        </td>
         <td>
           <div class="strong">${esc(f.repo_name)}</div>
           <div class="tiny muted mono">${esc(f.job_name)} · ${esc(f.branch)} ${f.pr_number ? `· PR #${f.pr_number}` : ""}</div>
@@ -622,13 +634,33 @@ async function loadFailures() {
 
 async function openFailureDetail(failureId) {
   try {
-    const f = await api(`/api/v1/failures/${failureId}`);
+    const [f, sem] = await Promise.all([
+      api(`/api/v1/failures/${failureId}`),
+      api(`/api/v1/failures/${failureId}/similar-semantic`).catch(() => ({ similar: [] })),
+    ]);
     document.getElementById("detail-title").textContent = `${f.repo_name} — ${f.job_name}`;
+    const timelineHtml = (f.timeline || []).length
+      ? `<div class="mt-16"><div class="small strong mb-12">Root-Cause Event Timeline</div><div class="timeline-list">${f.timeline
+          .map(
+            (ev) =>
+              `<div class="timeline-item ${ev.kind === "error" ? "is-err" : ""}"><span class="mono tiny muted">L${ev.line_number}${ev.timestamp ? " · " + esc(ev.timestamp) : ""}</span> <span>${esc(ev.message)}</span></div>`
+          )
+          .join("")}</div></div>`
+      : "";
     const simHtml = (f.similar_failures || []).length
-      ? `<div class="mt-16"><div class="small strong mb-12">Similar Historical Failures (${f.similar_failures.length})</div><div class="stack">${f.similar_failures
+      ? `<div class="mt-16"><div class="small strong mb-12">Exact Fingerprint Matches (${f.similar_failures.length})</div><div class="stack">${f.similar_failures
           .map(
             (s) =>
-              `<div class="item-row"><span class="mono small">${esc(s.run_id)} · ${esc(s.repo_name)} (${esc(s.branch)})</span><span class="tiny muted">${fmtDate(s.created_at)}</span></div>`
+              `<div class="item-row"><span class="mono small">${esc(s.run_id || s.id)} · ${esc(s.repo_name)} (${esc(s.branch)})</span><span class="tiny muted">${fmtDate(s.created_at)}</span></div>`
+          )
+          .join("")}</div></div>`
+      : "";
+    const semHtml = (sem.similar || []).length
+      ? `<div class="mt-16"><div class="small strong mb-12">Semantically Similar Incidents (${sem.similar.length})</div><div class="stack">${sem.similar
+          .slice(0, 5)
+          .map(
+            (s) =>
+              `<div class="item-row"><div><div class="small strong">${esc(s.root_cause)}</div><div class="tiny muted mono">${esc(s.repo_name)} · ${esc(s.job_name)}</div></div><span class="badge badge-slate">${s.similarity_pct}% match</span></div>`
           )
           .join("")}</div></div>`
       : "";
@@ -642,8 +674,10 @@ async function openFailureDetail(failureId) {
       </div>`;
     document.getElementById("detail-body").innerHTML =
       renderAnalysisHTML(f) +
+      timelineHtml +
       feedbackHtml +
       simHtml +
+      semHtml +
       (f.raw_log_excerpt
         ? `<details class="mt-16"><summary class="small muted" style="cursor:pointer">Raw Console Log Excerpt (secrets scrubbed)</summary><pre class="code-block mt-12">${esc(f.raw_log_excerpt)}</pre></details>`
         : "");
@@ -658,7 +692,28 @@ function closeDetailModal() {
 
 /* ==================== CLUSTERS ==================== */
 async function loadClusters() {
-  const data = await api("/api/v1/clusters");
+  const [data, sugData] = await Promise.all([
+    api("/api/v1/clusters"),
+    api("/api/v1/clusters/rule-suggestions").catch(() => ({ suggestions: [] })),
+  ]);
+  const sugBox = document.getElementById("rule-suggestions-box");
+  if (sugBox) {
+    const sugs = sugData.suggestions || [];
+    sugBox.innerHTML = sugs.length
+      ? sugs
+          .map(
+            (s) => `
+          <div class="item-row">
+            <div>
+              <div class="strong small">${esc(s.suggested_name)} (${s.occurrence_count}x)</div>
+              <div class="tiny mono muted">/${esc(s.suggested_pattern)}/</div>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="promoteRuleSuggestion('${esc(s.suggested_name)}','${esc(s.suggested_pattern)}')">Use in Custom Rules →</button>
+          </div>`
+          )
+          .join("")
+      : '<div class="small muted">No recurring unclassified clusters need custom rules right now.</div>';
+  }
   const el = document.getElementById("clusters-list");
   if (!data.clusters.length) {
     el.innerHTML = '<div class="empty-state">No clusters detected yet.</div>';
@@ -677,6 +732,7 @@ async function loadClusters() {
         <div class="small muted">Owner: <strong>${esc(c.owner_team)}</strong> · Repos: ${esc(c.affected_repos.join(", "))}</div>
         ${c.is_flaky ? `<span class="badge badge-amber" style="width:fit-content">Flakiness Score: ${c.flakiness_score}%</span>` : ""}
         <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+          <button class="btn btn-secondary btn-sm" onclick="openClusterDrilldown('${c.id}')">Inspect Runs</button>
           <button class="btn btn-primary btn-sm" onclick="openQuarantineTicket('${c.id}')">Quarantine Ticket</button>
           <button class="btn btn-secondary btn-sm" onclick="setClusterStatus('${c.id}','resolved')">Mark Resolved</button>
           <button class="btn btn-ghost btn-sm" onclick="setClusterStatus('${c.id}','muted')">Mute</button>
@@ -861,6 +917,9 @@ async function loadIntegrations() {
     <div class="diag-kv"><span>Jenkins Webhook URL</span><strong class="mono small">${origin}/api/v1/webhooks/jenkins/${esc(org.slug)}</strong></div>
     <div class="diag-kv"><span>CircleCI Webhook URL</span><strong class="mono small">${origin}/api/v1/webhooks/circleci/${esc(org.slug)}</strong></div>
     <div class="diag-kv"><span>Azure DevOps Webhook URL</span><strong class="mono small">${origin}/api/v1/webhooks/azure/${esc(org.slug)}</strong></div>
+    <div class="diag-kv"><span>Bitbucket Pipelines Webhook URL</span><strong class="mono small">${origin}/api/v1/webhooks/bitbucket/${esc(org.slug)}</strong></div>
+    <div class="diag-kv"><span>Buildkite Webhook URL</span><strong class="mono small">${origin}/api/v1/webhooks/buildkite/${esc(org.slug)}</strong></div>
+    <div class="diag-kv"><span>AWS CodeBuild Webhook URL</span><strong class="mono small">${origin}/api/v1/webhooks/codebuild/${esc(org.slug)}</strong></div>
     <div class="diag-kv" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
       <div><span>Organization Webhook Secret</span><strong class="mono small">${esc(org.webhook_secret || "Admin only")}</strong></div>
       <button class="btn btn-secondary btn-sm" onclick="rotateWebhookSecret()">Rotate</button>
@@ -1388,6 +1447,272 @@ async function downloadFailuresCsv() {
   } catch (e) {
     toast(e.message, "error");
   }
+}
+
+async function downloadAuditCsv() {
+  try {
+    const resp = await fetch("/api/v1/audit-logs/export.csv", {
+      headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+    });
+    if (!resp.ok) throw new Error("Admin access required to export audit logs");
+    const csvText = await resp.text();
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `failradar-audit-${state.me?.organization?.slug || "export"}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("Audit CSV exported", "success");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+/* ==================== V2.2: PREDICTIONS, HEATMAP, COMPARE, SAVED FILTERS, DRILLDOWN ==================== */
+async function loadPredictionsAndCalibration() {
+  try {
+    const [pred, cal] = await Promise.all([
+      api("/api/v1/analytics/predictions?days=30"),
+      api("/api/v1/analytics/calibration"),
+    ]);
+
+    const pBox = document.getElementById("overview-predictions");
+    if (pBox) {
+      const repos = pred.repo_reliability || [];
+      const jobs = pred.job_predictions || [];
+      if (!repos.length && !jobs.length) {
+        pBox.innerHTML = '<div class="small muted">Ingest CI failures or JUnit reports to compute reliability and job risk scores.</div>';
+      } else {
+        let html = "";
+        if (repos.length) {
+          html += '<div class="tiny muted strong">Repository Reliability</div>';
+          repos.slice(0, 4).forEach((r) => {
+            html += `<div class="item-row"><span class="mono small">${esc(r.repo_name)}</span><span class="badge ${r.reliability_score >= 80 ? "badge-emerald" : r.reliability_score >= 55 ? "badge-amber" : "badge-rose"}">${r.reliability_score}/100</span></div>`;
+          });
+        }
+        if (jobs.length) {
+          html += '<div class="tiny muted strong mt-12">Highest-Risk CI Jobs</div>';
+          jobs.slice(0, 4).forEach((j) => {
+            html += `<div class="item-row"><div><div class="mono small">${esc(j.repo_name)} / ${esc(j.job_name)}</div><div class="tiny muted">${j.failures_last_7d} in 7d · ${esc(j.dominant_category)}</div></div><span class="badge ${j.risk_level === "high" ? "badge-rose" : j.risk_level === "medium" ? "badge-amber" : "badge-slate"}">risk ${j.risk_score}</span></div>`;
+          });
+        }
+        pBox.innerHTML = html;
+      }
+    }
+
+    const calBadge = document.getElementById("calibration-badge");
+    if (calBadge) {
+      calBadge.textContent = cal.total_feedback
+        ? `${cal.verified_accuracy_pct}% verified (${cal.total_feedback} ratings)`
+        : "No feedback yet";
+    }
+    const oBox = document.getElementById("overview-ownership");
+    if (oBox) {
+      const owners = pred.team_ownership || [];
+      if (!owners.length) {
+        oBox.innerHTML = '<div class="small muted">No team ownership data recorded yet.</div>';
+      } else {
+        oBox.innerHTML = owners
+          .slice(0, 6)
+          .map(
+            (o) =>
+              `<div class="item-row"><div><div class="strong small">${esc(o.owner_team)}</div><div class="tiny muted">${o.non_code} non-code · ${o.retry_safe} retry-safe</div></div><span class="badge badge-indigo">${o.total} builds</span></div>`
+          )
+          .join("");
+      }
+    }
+
+    const hmBox = document.getElementById("overview-heatmap");
+    if (hmBox) {
+      const matrix = pred.heatmap?.matrix || [];
+      const dayLabels = pred.heatmap?.days || ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+      const maxCell = Math.max(0, ...matrix.flat());
+      if (maxCell === 0) {
+        hmBox.innerHTML = '<div class="empty-state">No failure timestamps recorded yet.</div>';
+      } else {
+        let html = '<div class="heatmap-grid"><span></span>';
+        for (let h = 0; h < 24; h++) {
+          html += `<span class="hm-label">${h % 6 === 0 ? h : ""}</span>`;
+        }
+        matrix.forEach((row, dIdx) => {
+          html += `<span class="hm-label">${dayLabels[dIdx]}</span>`;
+          row.forEach((val, hIdx) => {
+            const ratio = val / maxCell;
+            const lv = val === 0 ? "" : ratio >= 0.75 ? "lv4" : ratio >= 0.5 ? "lv3" : ratio >= 0.25 ? "lv2" : "lv1";
+            html += `<span class="hm-cell ${lv}" title="${dayLabels[dIdx]} ${String(hIdx).padStart(2, "0")}:00 UTC — ${val} failure(s)"></span>`;
+          });
+        });
+        html += "</div>";
+        hmBox.innerHTML = html;
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+function toggleCompareSelection(failureId, checked) {
+  if (checked) {
+    if (!state.compareIds.includes(failureId)) {
+      if (state.compareIds.length >= 2) state.compareIds.shift();
+      state.compareIds.push(failureId);
+    }
+  } else {
+    state.compareIds = state.compareIds.filter((id) => id !== failureId);
+  }
+  const btn = document.getElementById("compare-selected-btn");
+  if (btn) {
+    btn.textContent = `Compare (${state.compareIds.length}/2)`;
+    btn.disabled = state.compareIds.length !== 2;
+  }
+}
+
+async function openCompareSelectedModal() {
+  if (state.compareIds.length !== 2) return toast("Select exactly 2 failures to compare", "error");
+  try {
+    const [leftId, rightId] = state.compareIds;
+    const cmp = await api(`/api/v1/failures/compare?left_id=${encodeURIComponent(leftId)}&right_id=${encodeURIComponent(rightId)}`);
+    document.getElementById("detail-title").textContent = "Side-by-Side Failure Comparison";
+    const renderSide = (s, label) => `
+      <div class="card">
+        <div class="tiny muted strong">${label}</div>
+        <div class="strong small">${esc(s.repo_name)} / ${esc(s.job_name)}</div>
+        <div class="tiny mono muted">${esc(s.branch)} · ${esc(s.fingerprint)}</div>
+        <div class="mt-12"><span class="badge ${CAT_BADGE[s.category] || "badge-slate"}">${esc(s.category)}</span> <span class="badge ${s.retry_safe ? "badge-emerald" : "badge-rose"}">${s.retry_safe ? "Safe" : "Fix"}</span></div>
+        <div class="small mt-12"><strong>${esc(s.root_cause)}</strong></div>
+        <pre class="code-block mt-12">${esc((s.evidence || []).join("\n") || "No evidence lines")}</pre>
+      </div>`;
+    document.getElementById("detail-body").innerHTML = `
+      <div class="stack">
+        <div class="item-row">
+          <span class="small">Fingerprint match: <strong>${cmp.same_fingerprint ? "Identical" : "Different"}</strong></span>
+          <span class="small">Category match: <strong>${cmp.same_category ? "Same" : "Different"}</strong></span>
+          <span class="small">Shared evidence lines: <strong>${(cmp.shared_evidence_lines || []).length}</strong></span>
+        </div>
+        <div class="compare-grid">
+          ${renderSide(cmp.left, "Left Build")}
+          ${renderSide(cmp.right, "Right Build")}
+        </div>
+      </div>`;
+    document.getElementById("detail-modal").classList.remove("hidden");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+function _savedFiltersKey() {
+  return `failradar_filters_${state.me?.organization?.slug || "default"}`;
+}
+
+function getSavedFilters() {
+  try {
+    return JSON.parse(localStorage.getItem(_savedFiltersKey()) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function saveCurrentFilter() {
+  const search = document.getElementById("filter-search")?.value?.trim() || "";
+  const category = document.getElementById("filter-category")?.value || "";
+  const retry = document.getElementById("filter-retry")?.value || "";
+  if (!search && !category && !retry) return toast("Set at least one filter before saving", "info");
+  const name = window.prompt("Name this saved filter:");
+  if (!name || !name.trim()) return;
+  const list = getSavedFilters().filter((f) => f.name !== name.trim());
+  list.push({ name: name.trim().slice(0, 40), search, category, retry });
+  localStorage.setItem(_savedFiltersKey(), JSON.stringify(list.slice(-8)));
+  renderSavedFilters();
+  toast("Filter saved", "success");
+}
+
+function applySavedFilter(idx) {
+  const item = getSavedFilters()[idx];
+  if (!item) return;
+  document.getElementById("filter-search").value = item.search || "";
+  document.getElementById("filter-category").value = item.category || "";
+  document.getElementById("filter-retry").value = item.retry || "";
+  loadFailures();
+}
+
+function deleteSavedFilter(idx) {
+  const list = getSavedFilters();
+  list.splice(idx, 1);
+  localStorage.setItem(_savedFiltersKey(), JSON.stringify(list));
+  renderSavedFilters();
+}
+
+function renderSavedFilters() {
+  const bar = document.getElementById("saved-filters-bar");
+  if (!bar) return;
+  const list = getSavedFilters();
+  if (!list.length) {
+    bar.innerHTML = "";
+    return;
+  }
+  bar.innerHTML =
+    '<span class="tiny muted">Saved filters:</span>' +
+    list
+      .map(
+        (f, i) =>
+          `<span class="badge badge-slate" style="cursor:pointer;display:inline-flex;gap:6px;align-items:center"><span onclick="applySavedFilter(${i})">${esc(f.name)}</span><span onclick="deleteSavedFilter(${i})" title="Remove">×</span></span>`
+      )
+      .join("");
+}
+
+async function openClusterDrilldown(clusterId) {
+  try {
+    const data = await api(`/api/v1/clusters/${clusterId}`);
+    const c = data.cluster;
+    document.getElementById("detail-title").textContent = `Cluster Drill-Down — ${c.fingerprint}`;
+    const rowsHtml = (data.failures || [])
+      .map(
+        (f) =>
+          `<div class="item-row" style="cursor:pointer" onclick="openFailureDetail('${f.id}')"><div><div class="small strong">${esc(f.repo_name)} / ${esc(f.job_name)}</div><div class="tiny muted mono">${esc(f.branch)} · ${esc(f.commit_sha ? f.commit_sha.slice(0, 8) : f.id)}</div></div><span class="tiny muted">${fmtDate(f.created_at)}</span></div>`
+      )
+      .join("");
+    document.getElementById("detail-body").innerHTML = `
+      <div class="stack">
+        <div class="diag-kv"><span>Root Cause</span><strong>${esc(c.root_cause)}</strong></div>
+        <div class="diag-kv"><span>Signature</span><strong class="mono tiny">${esc(c.signature)}</strong></div>
+        <div class="small strong mt-12">Matching Build Failures (${(data.failures || []).length})</div>
+        <div class="stack">${rowsHtml || '<div class="small muted">No failures found.</div>'}</div>
+      </div>`;
+    document.getElementById("detail-modal").classList.remove("hidden");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+function promoteRuleSuggestion(name, pattern) {
+  switchTab("rules");
+  document.getElementById("rule-name").value = name;
+  document.getElementById("rule-pattern").value = pattern;
+  toast("Pre-filled Custom Rule form — add a root cause and save.", "info");
+}
+
+function toggleLiveRefresh() {
+  const btn = document.getElementById("live-refresh-btn");
+  if (state.liveTimer) {
+    clearInterval(state.liveTimer);
+    state.liveTimer = null;
+    if (btn) btn.textContent = "Live: OFF";
+    toast("Live auto-refresh paused");
+  } else {
+    state.liveTimer = setInterval(() => {
+      if (state.me && !document.hidden) {
+        if (state.activeTab === "overview") loadOverview();
+        if (state.activeTab === "failures") loadFailures();
+      }
+    }, 15000);
+    if (btn) btn.textContent = "Live: ON (15s)";
+    toast("Live auto-refresh enabled (15s)", "success");
+  }
+}
+
+function toggleMobileSidebar() {
+  document.querySelector(".sidebar-nav")?.classList.toggle("collapsed");
 }
 
 document.addEventListener("DOMContentLoaded", init);

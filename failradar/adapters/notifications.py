@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 
+from failradar.core.llm_fallback import redact_secrets
 from failradar.core.models import AnalysisReport
 from failradar.saas.security import validate_outbound_webhook_url
 
@@ -20,7 +21,9 @@ def build_slack_payload(
 ) -> dict[str, Any]:
     retry_text = "Safe to retry" if report.retry_safe else "Code/config fix required"
     conf_pct = int(round(report.confidence * 100))
-    header = f"CI Failure Triaged: {repo_name} ({job_name})"
+    header = redact_secrets(f"CI Failure Triaged: {repo_name} ({job_name})")
+    safe_root = redact_secrets(report.root_cause)
+    safe_action = redact_secrets(report.suggested_actions[0] if report.suggested_actions else report.summary)
 
     blocks: list[dict[str, Any]] = [
         {"type": "header", "text": {"type": "plain_text", "text": header[:150]}},
@@ -29,7 +32,7 @@ def build_slack_payload(
             "fields": [
                 {"type": "mrkdwn", "text": f"*Category:*\n`{report.category.value}` ({conf_pct}%)"},
                 {"type": "mrkdwn", "text": f"*Retry Safety:*\n{retry_text}"},
-                {"type": "mrkdwn", "text": f"*Branch:*\n`{branch}`"},
+                {"type": "mrkdwn", "text": f"*Branch:*\n`{redact_secrets(branch)}`"},
                 {"type": "mrkdwn", "text": f"*Owner:*\n{report.owner_team}"},
             ],
         },
@@ -37,7 +40,7 @@ def build_slack_payload(
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f"*Root Cause:* {report.root_cause}\n*Action:* {report.suggested_actions[0] if report.suggested_actions else report.summary}",
+                "text": f"*Root Cause:* {safe_root}\n*Action:* {safe_action}",
             },
         },
     ]
@@ -51,7 +54,7 @@ def build_slack_payload(
                 ],
             }
         )
-    return {"text": f"{header} — {report.root_cause}", "blocks": blocks}
+    return {"text": f"{header} — {safe_root}", "blocks": blocks}
 
 
 async def dispatch_alert_notification(

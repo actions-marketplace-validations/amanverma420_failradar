@@ -10,7 +10,7 @@ from sqlalchemy import desc, or_, select
 from sqlalchemy.orm import Session
 
 from failradar.api.deps import AuthContext, get_auth_context
-from failradar.core.analyzer import analyze_log
+from failradar.core.analyzer import analyze_log, extract_root_cause_timeline
 from failradar.saas.database import get_db
 from failradar.saas.models import BuildFailure, FailureCluster
 from failradar.saas.security import validate_outbound_webhook_url
@@ -26,7 +26,9 @@ from failradar.saas.service import (
 from failradar.saas.v2_service import (
     compare_two_failures,
     compute_confidence_calibration,
+    compute_failure_predictions_and_insights,
     export_failures_csv,
+    find_semantically_similar_failures,
     submit_diagnosis_feedback,
     suggest_rules_for_unknown_clusters,
 )
@@ -76,6 +78,10 @@ class FeedbackRequest(BaseModel):
         pattern="^(|infrastructure|flaky_test|dependency|configuration|code_defect|security|unknown)$",
     )
     note: str = Field(default="", max_length=500)
+
+
+class BatchIngestRequest(BaseModel):
+    items: list[IngestFailureRequest] = Field(..., min_length=1, max_length=50)
 
 
 @router.post("/public/analyze")
@@ -138,6 +144,50 @@ async def ingest_or_analyze(
             run_url=payload.run_url or None,
         ),
     }
+
+
+@router.post("/failures/batch")
+async def batch_ingest_failures(
+    payload: BatchIngestRequest,
+    background_tasks: BackgroundTasks,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Batch-ingest up to 50 CI failure logs in a single API call."""
+    results = []
+    for item in payload.items:
+        try:
+            failure, report = await ingest_failure(
+                db,
+                auth.org,
+                raw_log=item.raw_log,
+                repo_name=item.repo_name,
+                provider=item.provider,
+                run_id=item.run_id,
+                job_id=item.job_id,
+                job_name=item.job_name,
+                branch=item.branch,
+                commit_sha=item.commit_sha,
+                pr_number=item.pr_number,
+                actor=item.actor or auth.actor_email,
+                run_url=item.run_url,
+                background_tasks=background_tasks,
+            )
+            results.append(
+                {
+                    "status": "ok",
+                    "failure_id": failure.id,
+                    "repo_name": failure.repo_name,
+                    "job_name": failure.job_name,
+                    "category": report.category.value,
+                    "retry_safe": report.retry_safe,
+                    "fingerprint": report.fingerprint,
+                }
+            )
+        except PermissionError as exc:
+            results.append({"status": "quota_exceeded", "repo_name": item.repo_name, "error": str(exc)})
+            break
+    return {"ingested": sum(1 for r in results if r["status"] == "ok"), "results": results}
 
 
 @router.get("/failures")
@@ -252,6 +302,31 @@ def get_confidence_calibration(
     return compute_confidence_calibration(db, auth.org.id)
 
 
+@router.get("/analytics/predictions")
+def get_failure_predictions(
+    days: int = Query(default=30, ge=1, le=365),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    return compute_failure_predictions_and_insights(db, auth.org.id, days=days)
+
+
+@router.get("/failures/{failure_id}/similar-semantic")
+def get_semantically_similar_failures(
+    failure_id: str,
+    limit: int = Query(default=8, ge=1, le=25),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    target = db.scalar(
+        select(BuildFailure).where(BuildFailure.id == failure_id, BuildFailure.org_id == auth.org.id)
+    )
+    if not target:
+        raise HTTPException(status_code=404, detail="Failure record not found")
+    matches = find_semantically_similar_failures(db, auth.org.id, target, limit=limit)
+    return {"failure_id": failure_id, "similar": matches}
+
+
 @router.get("/failures/{failure_id}")
 def get_failure_detail(
     failure_id: str,
@@ -277,6 +352,10 @@ def get_failure_detail(
 
     data = serialize_failure(failure)
     data["raw_log_excerpt"] = failure.raw_log_excerpt
+    data["timeline"] = extract_root_cause_timeline(
+        failure.raw_log_excerpt or "",
+        (failure.raw_log_excerpt or "").splitlines(),
+    )
     data["similar_failures"] = [
         {
             "id": s.id,
@@ -321,6 +400,45 @@ def list_clusters(
             }
             for c in rows
         ]
+    }
+
+
+@router.get("/clusters/{cluster_id}")
+def get_cluster_drilldown(
+    cluster_id: str,
+    limit: int = Query(default=25, ge=1, le=100),
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    cluster = db.scalar(
+        select(FailureCluster).where(FailureCluster.id == cluster_id, FailureCluster.org_id == auth.org.id)
+    )
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    failures = db.scalars(
+        select(BuildFailure)
+        .where(BuildFailure.org_id == auth.org.id, BuildFailure.fingerprint == cluster.fingerprint)
+        .order_by(desc(BuildFailure.created_at))
+        .limit(limit)
+    ).all()
+    return {
+        "cluster": {
+            "id": cluster.id,
+            "fingerprint": cluster.fingerprint,
+            "signature": cluster.signature,
+            "category": cluster.category,
+            "subcategory": cluster.subcategory,
+            "root_cause": cluster.root_cause,
+            "owner_team": cluster.owner_team,
+            "occurrence_count": cluster.occurrence_count,
+            "affected_repos": json.loads(cluster.affected_repos_json or "[]"),
+            "is_flaky": cluster.is_flaky,
+            "flakiness_score": round(cluster.flakiness_score, 1),
+            "status": cluster.status,
+            "first_seen_at": cluster.first_seen_at.isoformat() if cluster.first_seen_at else None,
+            "last_seen_at": cluster.last_seen_at.isoformat() if cluster.last_seen_at else None,
+        },
+        "failures": [serialize_failure(f) for f in failures],
     }
 
 

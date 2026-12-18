@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from failradar.adapters.notifications import dispatch_alert_notification
 from failradar.api.metrics import record_analysis_metric
 from failradar.config import get_settings
-from failradar.core.analyzer import FailureAnalyzer
+from failradar.core.analyzer import FailureAnalyzer, compile_cached_regex
 from failradar.core.llm_fallback import enrich_unknown_with_llm
 from failradar.core.models import AnalysisReport, FailureCategory, HistoricalContext
 from failradar.core.rules import ClassificationRule
@@ -459,7 +459,7 @@ def _load_org_custom_rules(db: Session, org_id: str) -> tuple[ClassificationRule
     valid_cats = {c.value for c in FailureCategory}
     for row in rows:
         try:
-            rx = re.compile(row.pattern, re.IGNORECASE | re.DOTALL)
+            rx = compile_cached_regex(row.pattern)
         except re.error:
             continue
         cat_val = row.category if row.category in valid_cats else "unknown"

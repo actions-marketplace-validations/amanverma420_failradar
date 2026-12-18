@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=11" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
   <script>
     (function(){
       var t = localStorage.getItem("failradar_theme");
@@ -42,9 +42,12 @@
           <a href="https://github.com/amanverma420/failradar" target="_blank">GitHub</a>
         </nav>
         <div class="nav-actions">
-          <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="Toggle theme" title="Switch Light / Dark mode">
-            <span class="theme-label">Dark</span>
-          </button>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button class="theme-toggle mobile-nav-btn" type="button" onclick="toggleMobileSidebar()" aria-label="Menu">Menu</button>
+            <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="Toggle theme" title="Switch Light / Dark mode">
+              <span class="theme-label">Dark</span>
+            </button>
+          </div>
           <button class="btn btn-ghost" onclick="openAuthModal('login')">Log in</button>
           <button class="btn btn-primary" onclick="openAuthModal('register')">Create account</button>
         </div>
@@ -53,7 +56,7 @@
 
     <section class="hero">
       <div class="hero-left">
-        <div class="hero-meta-line">GitHub Actions · GitLab CI · Jenkins · CircleCI · Azure DevOps · CLI</div>
+        <div class="hero-meta-line">GitHub Actions · GitLab CI · Jenkins · CircleCI · Azure DevOps · Bitbucket · Buildkite · CodeBuild</div>
         <h1>Your build failed.<br/>Read the root cause, <em>not the whole log.</em></h1>
         <p class="hero-sub">
           FailRadar parses failed CI output deterministically, separates infrastructure failures,
@@ -305,9 +308,12 @@ $ failradar analyze build.log --strict-exit</div>
             </svg>
             <span class="brand-name">FailRadar</span>
           </div>
-          <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="Toggle theme" title="Switch Light / Dark mode">
-            <span class="theme-label">Dark</span>
-          </button>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button class="theme-toggle mobile-nav-btn" type="button" onclick="toggleMobileSidebar()" aria-label="Menu">Menu</button>
+            <button class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="Toggle theme" title="Switch Light / Dark mode">
+              <span class="theme-label">Dark</span>
+            </button>
+          </div>
         </div>
         <div class="org-pill">
           <div id="sidebar-org-name" class="org-name">Workspace</div>
@@ -360,6 +366,8 @@ $ failradar analyze build.log --strict-exit</div>
             <p class="muted small">Recorded failure counts, retry safety ratios, and recurring clusters across your connected pipelines.</p>
           </div>
           <div class="header-actions">
+            <button id="live-refresh-btn" class="btn btn-ghost btn-sm" onclick="toggleLiveRefresh()">Live: OFF</button>
+            <button class="btn btn-secondary" onclick="window.print()">Print / PDF</button>
             <button class="btn btn-secondary" onclick="openRoiDigestModal()">Export CI Summary</button>
             <button class="btn btn-secondary" onclick="refreshAllDashboard()">Refresh</button>
             <button class="btn btn-primary" onclick="switchTab('analyzer')">+ Ingest CI Log</button>
@@ -426,6 +434,31 @@ $ failradar analyze build.log --strict-exit</div>
             <div id="overview-flaky"></div>
           </div>
         </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h3>Repository Reliability &amp; High-Risk Jobs</h3>
+              <span class="muted small">Based on recorded history</span>
+            </div>
+            <div id="overview-predictions" class="stack"></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h3>Team Ownership &amp; Confidence Calibration</h3>
+              <span id="calibration-badge" class="badge badge-slate">No feedback yet</span>
+            </div>
+            <div id="overview-ownership" class="stack"></div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-header">
+            <h3>Failure Activity Heatmap (UTC Weekday × Hour)</h3>
+            <span class="muted small">Last 30 days</span>
+          </div>
+          <div id="overview-heatmap"></div>
+        </div>
       </section>
 
       <!-- TAB: FAILURES -->
@@ -451,14 +484,18 @@ $ failradar analyze build.log --strict-exit</div>
               <option value="true">Safe to Retry</option>
               <option value="false">Fix Required</option>
             </select>
+            <button id="compare-selected-btn" class="btn btn-secondary" onclick="openCompareSelectedModal()" disabled>Compare (0/2)</button>
+            <button class="btn btn-ghost" onclick="saveCurrentFilter()">Save Filter</button>
             <button class="btn btn-secondary" onclick="downloadFailuresCsv()">Export CSV</button>
           </div>
         </div>
+        <div id="saved-filters-bar" class="saved-filters-bar"></div>
 
         <div class="card table-card">
           <table class="data-table">
             <thead>
               <tr>
+                <th style="width:30px"></th>
                 <th>Repository / Job</th>
                 <th>Category</th>
                 <th>Root Cause</th>
@@ -489,6 +526,8 @@ $ failradar analyze build.log --strict-exit</div>
           </div>
           <div id="flaky-junit-box" class="stack"></div>
         </div>
+        <h3 class="mt-24 mb-12">Suggested Rules for Recurring Unknown Failures</h3>
+        <div id="rule-suggestions-box" class="stack mb-12"></div>
         <h3 class="mt-24 mb-12">Failure Fingerprint Clusters</h3>
         <div id="clusters-list" class="cluster-grid"></div>
       </section>
@@ -517,6 +556,9 @@ $ failradar analyze build.log --strict-exit</div>
                   <option value="jenkins">Jenkins</option>
                   <option value="circleci">CircleCI</option>
                   <option value="azure_devops">Azure DevOps</option>
+                  <option value="bitbucket">Bitbucket Pipelines</option>
+                  <option value="buildkite">Buildkite</option>
+                  <option value="aws_codebuild">AWS CodeBuild</option>
                   <option value="generic">Generic CI</option>
                 </select>
               </div>
@@ -673,6 +715,9 @@ $ failradar analyze build.log --strict-exit</div>
                 <option value="jenkins">Jenkins</option>
                 <option value="circleci">CircleCI</option>
                 <option value="azure_devops">Azure DevOps</option>
+                <option value="bitbucket">Bitbucket Pipelines</option>
+                <option value="buildkite">Buildkite</option>
+                <option value="aws_codebuild">AWS CodeBuild</option>
               </select>
               <input id="new-repo-name" class="input" placeholder="owner/repository" />
               <button class="btn btn-primary" onclick="addRepository()">Connect</button>
@@ -759,6 +804,7 @@ $ failradar analyze build.log --strict-exit</div>
             <h1>Audit Log</h1>
             <p class="muted small">History of workspace logins, API keys, billing events, and cluster status changes.</p>
           </div>
+          <button class="btn btn-secondary" onclick="downloadAuditCsv()">Export Audit CSV</button>
         </div>
         <div class="card table-card">
           <table class="data-table">
@@ -809,6 +855,7 @@ $ failradar analyze build.log --strict-exit</div>
       <div class="divider"><span>or</span></div>
       <div class="stack">
         <button id="github-oauth-btn" type="button" class="btn btn-secondary btn-full" onclick="startGithubOAuth()">Continue with GitHub</button>
+        <button id="oidc-sso-btn" type="button" class="btn btn-secondary btn-full hidden" onclick="window.location.href='/api/v1/auth/oidc'">Continue with Enterprise SSO</button>
       </div>
     </div>
   </div>
@@ -824,6 +871,6 @@ $ failradar analyze build.log --strict-exit</div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

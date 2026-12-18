@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -40,6 +41,7 @@ class Organization(Base):
     stripe_subscription_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     webhook_secret: Mapped[str] = mapped_column(String(128), default=lambda: f"whsec_{uuid.uuid4().hex}")
     engineer_hourly_rate: Mapped[float] = mapped_column(Float, default=95.0)
+    retention_days_override: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     memberships: Mapped[list["Membership"]] = relationship(back_populates="organization", cascade="all, delete-orphan")
@@ -130,6 +132,11 @@ class FailureCluster(Base):
 
 class BuildFailure(Base):
     __tablename__ = "build_failures"
+    __table_args__ = (
+        Index("ix_bf_org_created", "org_id", "created_at"),
+        Index("ix_bf_org_fingerprint", "org_id", "fingerprint"),
+        Index("ix_bf_org_repo_job", "org_id", "repo_name", "job_name"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("fail"))
     org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
@@ -210,6 +217,9 @@ class TestExecution(Base):
     """Stores both PASS and FAIL individual test executions (from JUnit XML or CI pings) for true flaky-rate math."""
 
     __tablename__ = "test_executions"
+    __table_args__ = (
+        Index("ix_tex_org_test_created", "org_id", "test_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("tex"))
     org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)

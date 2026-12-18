@@ -8,7 +8,7 @@
 - **GitHub Repository:** https://github.com/amanverma420/failradar
 - **PyPI Package:** `pip install failradar`
 
-FailRadar sits between your existing CI/CD pipelines (**GitHub Actions, GitLab CI, Jenkins, CircleCI, Azure DevOps**) and your engineering team. Instead of scrolling through thousands of raw console lines after every red build, FailRadar fingerprints the failure, classifies the root cause in under 1ms, highlights the exact evidence lines, detects multi-error builds, tracks statistical flakiness across JUnit XML pass/fail runs, and tells developers whether retrying is safe.
+FailRadar sits between your existing CI/CD pipelines (**GitHub Actions, GitLab CI, Jenkins, CircleCI, Azure DevOps, Bitbucket Pipelines, Buildkite, AWS CodeBuild**) and your engineering team. Instead of scrolling through thousands of raw console lines after every red build, FailRadar fingerprints the failure, classifies the root cause in under 1ms, extracts a root-cause event timeline, highlights exact evidence lines, detects multi-error builds, tracks statistical flakiness across JUnit XML pass/fail runs, predicts high-risk jobs, and tells developers whether retrying is safe.
 
 ---
 
@@ -56,7 +56,16 @@ failradar analyze build.log --strict-exit
 
 # Parse JUnit XML locally or upload pass/fail results to SaaS
 failradar junit reports/junit.xml --repo owner/repo --sha $GITHUB_SHA
+
+# Replay a local directory of CI logs or validate .failradar.yml rules
+failradar replay ./ci-logs --format json
+failradar validate-config
 ```
+
+### SDKs & Pre-Commit
+- **Python SDK:** [`sdks/python/failradar_sdk.py`](sdks/python/failradar_sdk.py)
+- **TypeScript SDK:** [`sdks/typescript/index.ts`](sdks/typescript/index.ts)
+- **Pre-commit Hook:** [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml) (`failradar-validate-config`)
 
 ### 2. Sample Input & Output
 
@@ -108,7 +117,7 @@ rules:
     post-pr-comment: "true"
 ```
 
-### GitLab CI / Jenkins / CircleCI / Azure DevOps
+### GitLab CI / Jenkins / CircleCI / Azure DevOps / Bitbucket / Buildkite / AWS CodeBuild
 Configure inbound webhooks under **Integrations & Alerts** in your FailRadar workspace:
 - GitHub Actions: `POST /api/v1/webhooks/github/{org_slug}` (`X-Hub-Signature-256`)
 - Hosted GitHub App (RS256 zero-PAT): `POST /api/v1/webhooks/github-app`
@@ -116,6 +125,19 @@ Configure inbound webhooks under **Integrations & Alerts** in your FailRadar wor
 - Jenkins: `POST /api/v1/webhooks/jenkins/{org_slug}` (`X-Jenkins-Token`)
 - CircleCI: `POST /api/v1/webhooks/circleci/{org_slug}` (`Circleci-Signature`)
 - Azure DevOps: `POST /api/v1/webhooks/azure/{org_slug}` (`X-Azure-DevOps-Token`)
+- Bitbucket Pipelines: `POST /api/v1/webhooks/bitbucket/{org_slug}` (`X-Hub-Signature`)
+- Buildkite: `POST /api/v1/webhooks/buildkite/{org_slug}` (`X-Buildkite-Signature`)
+- AWS CodeBuild: `POST /api/v1/webhooks/codebuild/{org_slug}` (`X-FailRadar-Token`)
+
+### Enterprise OIDC SSO
+Set `FAILRADAR_OIDC_ISSUER_URL`, `FAILRADAR_OIDC_CLIENT_ID`, and `FAILRADAR_OIDC_CLIENT_SECRET` (Okta, Google Workspace, Microsoft Entra ID, Auth0, Keycloak) to enable `/api/v1/auth/oidc`.
+
+### Load Testing & Benchmarks
+```bash
+python benchmarks/run_benchmark.py
+python benchmarks/load_test.py --workers 8 --iterations 200
+k6 run -e BASE_URL=http://127.0.0.1:8000 benchmarks/k6_load.js
+```
 
 ---
 
