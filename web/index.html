@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
   <script>
     (function(){
       var t = localStorage.getItem("failradar_theme");
@@ -461,6 +461,7 @@ L5  Process completed with exit code 1.</div>
               <option value="true">Safe to Retry</option>
               <option value="false">Fix Required</option>
             </select>
+            <button class="btn btn-secondary" onclick="downloadFailuresCsv()">Export CSV</button>
           </div>
         </div>
 
@@ -679,6 +680,8 @@ L5  Process completed with exit code 1.</div>
                 <option value="github_actions">GitHub Actions</option>
                 <option value="gitlab_ci">GitLab CI</option>
                 <option value="jenkins">Jenkins</option>
+                <option value="circleci">CircleCI</option>
+                <option value="azure_devops">Azure DevOps</option>
               </select>
               <input id="new-repo-name" class="input" placeholder="owner/repository" />
               <button class="btn btn-primary" onclick="addRepository()">Connect</button>
@@ -830,6 +833,6 @@ L5  Process completed with exit code 1.</div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>

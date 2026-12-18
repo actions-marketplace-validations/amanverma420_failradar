@@ -8,8 +8,9 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 
 from failradar import __version__
 from failradar.api.routes_analyze import router as analyze_router
@@ -19,10 +20,20 @@ from failradar.api.routes_v2 import router as v2_router
 from failradar.api.routes_webhooks import router as webhooks_router
 from failradar.api.security_middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from failradar.config import get_settings
+import failradar.saas.database as db_mod
 from failradar.saas.database import init_db
 from failradar.saas.security import validate_runtime_security_config
 
-WEB_DIR = Path(__file__).resolve().parent.parent.parent / "web"
+
+def _resolve_web_dir() -> Path:
+    # Check package-bundled web assets first (works inside installed wheels), then repo root `web/`
+    pkg_web = Path(__file__).resolve().parent.parent / "web_assets"
+    if pkg_web.exists():
+        return pkg_web
+    return Path(__file__).resolve().parent.parent.parent / "web"
+
+
+WEB_DIR = _resolve_web_dir()
 
 
 def _allowed_cors_origins() -> list[str]:
@@ -78,6 +89,18 @@ def create_app() -> FastAPI:
     @app.get("/health", tags=["System"])
     def health():
         return {"status": "ok", "service": settings.app_name, "version": __version__}
+
+    @app.get("/health/ready", tags=["System"])
+    def health_ready():
+        try:
+            with db_mod.engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            return {"status": "ready", "database": "ok", "version": __version__}
+        except Exception as exc:
+            return JSONResponse(
+                status_code=503,
+                content={"status": "degraded", "database": "unavailable", "detail": str(exc)[:120]},
+            )
 
     if WEB_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")

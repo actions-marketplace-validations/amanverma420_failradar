@@ -10,7 +10,8 @@ import click
 import httpx
 
 from failradar import __version__
-from failradar.core.analyzer import analyze_log
+from failradar.core.analyzer import FailureAnalyzer
+from failradar.core.repo_config import load_repo_config
 
 
 @click.group()
@@ -28,6 +29,12 @@ def cli() -> None:
 @click.option("--format", "output_format", type=click.Choice(["text", "json", "markdown"]), default="text")
 @click.option("--api-url", envvar="FAILRADAR_API_URL", default="", help="FailRadar SaaS URL to persist failure.")
 @click.option("--api-key", envvar="FAILRADAR_API_KEY", default="", help="FailRadar API key (fr_live_...).")
+@click.option(
+    "--strict-exit",
+    is_flag=True,
+    default=False,
+    help="Exit 0 if retry-safe, 2 if fix required, 3 if security block (for CI automation).",
+)
 def analyze(
     log_file: str | None,
     job: str,
@@ -37,6 +44,7 @@ def analyze(
     output_format: str,
     api_url: str,
     api_key: str,
+    strict_exit: bool,
 ) -> None:
     """Analyze a failed CI log file (or stdin) locally or push it to FailRadar SaaS."""
     if log_file:
@@ -46,6 +54,12 @@ def analyze(
     else:
         raise click.UsageError("Provide a LOG_FILE path or pipe build logs via stdin.")
 
+    cfg, repo_rules = load_repo_config()
+    if job == "ci-build" and cfg.get("default_job"):
+        job = str(cfg["default_job"])
+    if provider == "github_actions" and cfg.get("provider"):
+        provider = str(cfg["provider"])
+
     if api_url and api_key:
         url = api_url.rstrip("/") + "/api/v1/failures/ingest"
         resp = httpx.post(
@@ -53,7 +67,7 @@ def analyze(
             headers={"X-API-Key": api_key},
             json={
                 "raw_log": raw_log,
-                "repo_name": repo or "local/repository",
+                "repo_name": repo or cfg.get("repo") or "local/repository",
                 "provider": provider,
                 "job_name": job,
                 "branch": branch,
@@ -67,42 +81,47 @@ def analyze(
         analysis = data["analysis"]
         markdown = data["pr_markdown"]
     else:
-        report = analyze_log(raw_log, job_name=job, provider=provider)
+        analyzer = FailureAnalyzer(custom_rules=repo_rules) if repo_rules else FailureAnalyzer()
+        report = analyzer.analyze(raw_log, job_name=job, provider=provider)
         analysis = report.to_dict()
         markdown = report.to_pr_markdown(provider=provider, job_name=job)
 
     if output_format == "json":
         click.echo(json.dumps(analysis, indent=2))
-        return
-
-    if output_format == "markdown":
+    elif output_format == "markdown":
         click.echo(markdown)
-        return
+    else:
+        conf = int(round(analysis["confidence"] * 100))
+        retry_str = "YES (safe to retry)" if analysis["retry_safe"] else "NO (fix required)"
+        click.echo("=" * 68)
+        click.echo(f"FailRadar Triage :: {job}")
+        click.echo("=" * 68)
+        click.echo(f"Classification : {analysis['category'].upper()} / {analysis['subcategory']} ({conf}% confidence)")
+        click.echo(f"Root Cause     : {analysis['root_cause']}")
+        click.echo(f"Retry Safe?    : {retry_str} — {analysis['retry_reason']}")
+        click.echo(f"Owner Team     : {analysis['owner_team']}")
+        click.echo(f"Fingerprint    : {analysis['fingerprint']}")
+        if analysis.get("secondary_findings"):
+            click.echo(f"Other Signals  : {len(analysis['secondary_findings'])} secondary finding(s) detected")
+        if analysis.get("failing_tests"):
+            click.echo(f"Failing Tests  : {', '.join(analysis['failing_tests'][:5])}")
+        if analysis.get("similar_failures_count", 0) > 0:
+            click.echo(f"History        : Seen {analysis['similar_failures_count']} time(s) previously")
+        click.echo("\nRecommended Next Steps:")
+        for idx, act in enumerate(analysis.get("suggested_actions", []), 1):
+            click.echo(f"  {idx}. {act}")
+        if analysis.get("evidence"):
+            click.echo("\nKey Log Evidence:")
+            for ev in analysis["evidence"][:6]:
+                prefix = ">>>" if ev.get("highlight") else "   "
+                click.echo(f"  {prefix} L{ev['line_number']}: {ev['content']}")
+        click.echo("=" * 68)
 
-    # Crisp terminal output
-    conf = int(round(analysis["confidence"] * 100))
-    retry_str = "YES (safe to retry)" if analysis["retry_safe"] else "NO (fix required)"
-    click.echo("=" * 68)
-    click.echo(f"FailRadar Triage :: {job}")
-    click.echo("=" * 68)
-    click.echo(f"Classification : {analysis['category'].upper()} / {analysis['subcategory']} ({conf}% confidence)")
-    click.echo(f"Root Cause     : {analysis['root_cause']}")
-    click.echo(f"Retry Safe?    : {retry_str} — {analysis['retry_reason']}")
-    click.echo(f"Owner Team     : {analysis['owner_team']}")
-    click.echo(f"Fingerprint    : {analysis['fingerprint']}")
-    if analysis.get("failing_tests"):
-        click.echo(f"Failing Tests  : {', '.join(analysis['failing_tests'][:5])}")
-    if analysis.get("similar_failures_count", 0) > 0:
-        click.echo(f"History        : Seen {analysis['similar_failures_count']} time(s) previously")
-    click.echo("\nRecommended Next Steps:")
-    for idx, act in enumerate(analysis.get("suggested_actions", []), 1):
-        click.echo(f"  {idx}. {act}")
-    if analysis.get("evidence"):
-        click.echo("\nKey Log Evidence:")
-        for ev in analysis["evidence"][:6]:
-            prefix = ">>>" if ev.get("highlight") else "   "
-            click.echo(f"  {prefix} L{ev['line_number']}: {ev['content']}")
-    click.echo("=" * 68)
+    if strict_exit:
+        if analysis["category"] == "security":
+            raise SystemExit(3)
+        if not analysis["retry_safe"]:
+            raise SystemExit(2)
 
 
 @cli.command()

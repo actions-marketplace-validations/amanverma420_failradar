@@ -109,6 +109,7 @@ async def ingest_failure(
     created_at: datetime | None = None,
     dispatch_alerts: bool = True,
     enforce_quota: bool = True,
+    background_tasks: Any = None,
 ) -> tuple[BuildFailure, AnalysisReport]:
     """Analyze a CI log with org history, persist BuildFailure + FailureCluster, and trigger alerts."""
     if enforce_quota:
@@ -233,7 +234,7 @@ async def ingest_failure(
     db.commit()
     db.refresh(failure)
 
-    # Dispatch Slack / Webhook alerts if plan permits
+    # Dispatch Slack / Webhook alerts non-blocking via BackgroundTasks when available
     plan = get_plan(org.plan_tier)
     if dispatch_alerts and plan.slack_alerts_enabled:
         rules = db.scalars(
@@ -242,15 +243,27 @@ async def ingest_failure(
         for rule in rules:
             cats = json.loads(rule.categories_json or "[]")
             if (not cats or report.category.value in cats) and report.confidence >= rule.min_confidence:
-                await dispatch_alert_notification(
-                    rule.channel_type,
-                    rule.webhook_url,
-                    report,
-                    repo_name=repo_name,
-                    job_name=job_name,
-                    branch=branch,
-                    run_url=run_url,
-                )
+                if background_tasks is not None:
+                    background_tasks.add_task(
+                        dispatch_alert_notification,
+                        rule.channel_type,
+                        rule.webhook_url,
+                        report,
+                        repo_name=repo_name,
+                        job_name=job_name,
+                        branch=branch,
+                        run_url=run_url,
+                    )
+                else:
+                    await dispatch_alert_notification(
+                        rule.channel_type,
+                        rule.webhook_url,
+                        report,
+                        repo_name=repo_name,
+                        job_name=job_name,
+                        branch=branch,
+                        run_url=run_url,
+                    )
 
     return failure, report
 

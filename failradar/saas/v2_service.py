@@ -2,24 +2,32 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import asc, delete, select
+from sqlalchemy import asc, delete, desc, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from failradar.config import get_settings
 from failradar.core.junit import parse_junit_xml
+from failradar.core.models import AnalysisReport
 from failradar.saas.billing import get_plan
 from failradar.saas.models import (
     AlertRule,
     AuditLog,
     BuildFailure,
     CustomRule,
+    DiagnosisFeedback,
     FailureCluster,
     GitHubInstallation,
     Organization,
+    ProcessedWebhookEvent,
     Repository,
     TestExecution,
     utcnow,
@@ -325,3 +333,303 @@ def export_org_data_bundle(db: Session, org: Organization) -> dict[str, Any]:
             for a in audits
         ],
     }
+
+
+# ==================== V2.1: IDEMPOTENCY, SAFE RETRY GUARDRAILS, FEEDBACK, COMPARE, CSV ====================
+
+def claim_webhook_idempotency(db: Session, *, provider: str, event_key: str, event_type: str = "") -> bool:
+    """Return True if this event_key is new and claimed; False if already processed (duplicate delivery)."""
+    if not event_key:
+        return True
+    scoped_key = f"{provider}:{event_key}"[:160]
+    existing = db.scalar(
+        select(ProcessedWebhookEvent.id).where(ProcessedWebhookEvent.event_key == scoped_key)
+    )
+    if existing is not None:
+        return False
+    db.add(ProcessedWebhookEvent(provider=provider, event_key=scoped_key, event_type=event_type[:80]))
+    try:
+        db.commit()
+        return True
+    except IntegrityError:
+        db.rollback()
+        return False
+
+
+def can_safely_auto_retry(
+    db: Session,
+    *,
+    org: Organization,
+    repo: Repository | None,
+    repo_name: str,
+    job_name: str,
+    commit_sha: str,
+    report: AnalysisReport,
+) -> tuple[bool, str]:
+    """Enforce strict safe-retry guardrails: confidence, category, max retries/commit, and cooldown."""
+    settings = get_settings()
+    if not report.retry_safe:
+        return False, "Failure is not classified as retry-safe."
+    if report.category.value in ("code_defect", "security", "dependency", "configuration", "unknown"):
+        return False, f"Category '{report.category.value}' is ineligible for automated retry."
+    if report.confidence < 0.85:
+        return False, f"Confidence {report.confidence:.2f} is below safe auto-retry threshold (0.85)."
+    if report.secondary_findings and any(
+        sf.get("category") in ("code_defect", "security", "dependency", "configuration")
+        for sf in report.secondary_findings
+    ):
+        return False, "Secondary deterministic failure detected in the same build."
+
+    max_retries = repo.max_auto_retries if (repo and repo.max_auto_retries is not None) else settings.default_max_auto_retries
+    if max_retries <= 0:
+        return False, "Auto-retry cap is set to 0 for this repository."
+
+    # Check retries already triggered for this (org, repo, commit_sha, job_name)
+    stmt = select(func.count(BuildFailure.id)).where(
+        BuildFailure.org_id == org.id,
+        BuildFailure.repo_name == repo_name,
+        BuildFailure.job_name == job_name,
+        BuildFailure.auto_retried.is_(True),
+    )
+    if commit_sha:
+        stmt = stmt.where(BuildFailure.commit_sha == commit_sha)
+    else:
+        stmt = stmt.where(BuildFailure.created_at >= utcnow() - timedelta(hours=1))
+    prior_retries = db.scalar(stmt) or 0
+    if prior_retries >= max_retries:
+        return False, f"Max auto-retries reached ({prior_retries}/{max_retries}) for {job_name}."
+
+    # Cooldown window check
+    cooldown_sec = settings.auto_retry_cooldown_seconds
+    if cooldown_sec > 0:
+        recent_retry = db.scalar(
+            select(BuildFailure.id).where(
+                BuildFailure.org_id == org.id,
+                BuildFailure.repo_name == repo_name,
+                BuildFailure.job_name == job_name,
+                BuildFailure.auto_retried.is_(True),
+                BuildFailure.created_at >= utcnow() - timedelta(seconds=cooldown_sec),
+            )
+        )
+        if recent_retry is not None:
+            return False, f"Cooldown active ({cooldown_sec}s) since last automated retry for {job_name}."
+
+    return True, f"Passed all guardrails ({prior_retries + 1}/{max_retries})."
+
+
+def submit_diagnosis_feedback(
+    db: Session,
+    *,
+    org: Organization,
+    failure: BuildFailure,
+    actor_email: str,
+    verdict: str,
+    corrected_category: str = "",
+    note: str = "",
+) -> DiagnosisFeedback:
+    fb = DiagnosisFeedback(
+        org_id=org.id,
+        failure_id=failure.id,
+        actor_email=actor_email,
+        verdict=verdict,
+        corrected_category=corrected_category.strip(),
+        note=note.strip()[:500],
+        predicted_category=failure.category,
+        predicted_confidence=failure.confidence,
+    )
+    db.add(fb)
+    db.flush()
+    record_audit(
+        db,
+        org_id=org.id,
+        actor_email=actor_email,
+        action="diagnosis.feedback_submitted",
+        resource_type="build_failure",
+        resource_id=failure.id,
+        detail={"verdict": verdict, "corrected_category": corrected_category},
+    )
+    db.commit()
+    db.refresh(fb)
+    return fb
+
+
+def compute_confidence_calibration(db: Session, org_id: str) -> dict[str, Any]:
+    """Compare predicted rule confidence against actual developer-verified correctness."""
+    rows = db.scalars(
+        select(DiagnosisFeedback)
+        .where(DiagnosisFeedback.org_id == org_id)
+        .order_by(desc(DiagnosisFeedback.created_at))
+        .limit(500)
+    ).all()
+
+    total = len(rows)
+    if total == 0:
+        return {
+            "total_feedback": 0,
+            "verified_accuracy_pct": None,
+            "avg_predicted_confidence_pct": None,
+            "calibration_gap_pct": None,
+            "by_category": {},
+        }
+
+    correct = sum(1 for r in rows if r.verdict == "correct")
+    avg_conf = sum(r.predicted_confidence for r in rows) / total
+    acc_pct = round((correct / total) * 100.0, 1)
+    conf_pct = round(avg_conf * 100.0, 1)
+
+    by_cat: dict[str, dict[str, Any]] = {}
+    grouped: dict[str, list[DiagnosisFeedback]] = defaultdict(list)
+    for r in rows:
+        grouped[r.predicted_category].append(r)
+    for cat, items in grouped.items():
+        c_ok = sum(1 for i in items if i.verdict == "correct")
+        by_cat[cat] = {
+            "total": len(items),
+            "correct": c_ok,
+            "accuracy_pct": round((c_ok / len(items)) * 100.0, 1),
+        }
+
+    return {
+        "total_feedback": total,
+        "correct_count": correct,
+        "incorrect_count": total - correct,
+        "verified_accuracy_pct": acc_pct,
+        "avg_predicted_confidence_pct": conf_pct,
+        "calibration_gap_pct": round(abs(conf_pct - acc_pct), 1),
+        "by_category": by_cat,
+    }
+
+
+def suggest_rules_for_unknown_clusters(db: Session, org_id: str) -> list[dict[str, Any]]:
+    """Suggest reusable custom regex rules for recurring unclassified ('unknown') failure clusters."""
+    unknown_clusters = db.scalars(
+        select(FailureCluster)
+        .where(
+            FailureCluster.org_id == org_id,
+            FailureCluster.category == "unknown",
+            FailureCluster.status == "open",
+        )
+        .order_by(desc(FailureCluster.occurrence_count))
+        .limit(10)
+    ).all()
+
+    suggestions: list[dict[str, Any]] = []
+    for c in unknown_clusters:
+        # Extract stable literal tokens from canonical signature to synthesize a safe starter regex
+        sig_tail = c.signature.split("|")[-1].strip() if "|" in c.signature else c.signature
+        tokens = [
+            re.escape(tok)
+            for tok in re.findall(r"[A-Za-z][A-Za-z0-9_.:/-]{3,32}", sig_tail)
+            if tok.lower() not in ("unknown", "fallback", "unclassified", "error", "failed")
+        ][:4]
+        suggested_pattern = ".*".join(tokens) if tokens else re.escape(sig_tail[:40])
+        suggestions.append(
+            {
+                "cluster_id": c.id,
+                "fingerprint": c.fingerprint,
+                "occurrence_count": c.occurrence_count,
+                "signature": c.signature,
+                "suggested_name": f"Auto-suggested rule ({c.fingerprint[:10]})",
+                "suggested_pattern": suggested_pattern[:220],
+                "suggested_category": "infrastructure",
+                "affected_repos": json.loads(c.affected_repos_json or "[]"),
+            }
+        )
+    return suggestions
+
+
+def compare_two_failures(left: BuildFailure, right: BuildFailure) -> dict[str, Any]:
+    """Compare two build failures side-by-side (metadata, failing tests, evidence overlap)."""
+    left_tests = set(json.loads(left.failing_tests_json or "[]"))
+    right_tests = set(json.loads(right.failing_tests_json or "[]"))
+    left_ev = [e["content"] for e in json.loads(left.evidence_json or "[]")]
+    right_ev = [e["content"] for e in json.loads(right.evidence_json or "[]")]
+
+    return {
+        "same_fingerprint": left.fingerprint == right.fingerprint,
+        "same_category": left.category == right.category,
+        "same_root_cause": left.root_cause == right.root_cause,
+        "shared_failing_tests": sorted(left_tests & right_tests),
+        "only_left_tests": sorted(left_tests - right_tests),
+        "only_right_tests": sorted(right_tests - left_tests),
+        "shared_evidence_lines": [line for line in left_ev if line in right_ev],
+        "left": {
+            "id": left.id,
+            "repo_name": left.repo_name,
+            "job_name": left.job_name,
+            "branch": left.branch,
+            "commit_sha": left.commit_sha,
+            "category": left.category,
+            "root_cause": left.root_cause,
+            "fingerprint": left.fingerprint,
+            "confidence": round(left.confidence, 3),
+            "retry_safe": left.retry_safe,
+            "evidence": left_ev,
+            "created_at": left.created_at.isoformat() if left.created_at else None,
+        },
+        "right": {
+            "id": right.id,
+            "repo_name": right.repo_name,
+            "job_name": right.job_name,
+            "branch": right.branch,
+            "commit_sha": right.commit_sha,
+            "category": right.category,
+            "root_cause": right.root_cause,
+            "fingerprint": right.fingerprint,
+            "confidence": round(right.confidence, 3),
+            "retry_safe": right.retry_safe,
+            "evidence": right_ev,
+            "created_at": right.created_at.isoformat() if right.created_at else None,
+        },
+    }
+
+
+def _csv_safe(value: Any) -> str:
+    """Prevent spreadsheet CSV formula injection (=, +, -, @, tab, CR)."""
+    s = str(value if value is not None else "")
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+def export_failures_csv(failures: list[BuildFailure]) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "id",
+            "created_at",
+            "provider",
+            "repo_name",
+            "job_name",
+            "branch",
+            "commit_sha",
+            "category",
+            "subcategory",
+            "root_cause",
+            "confidence",
+            "retry_safe",
+            "owner_team",
+            "fingerprint",
+        ]
+    )
+    for f in failures:
+        writer.writerow(
+            [
+                _csv_safe(f.id),
+                _csv_safe(f.created_at.isoformat() if f.created_at else ""),
+                _csv_safe(f.provider),
+                _csv_safe(f.repo_name),
+                _csv_safe(f.job_name),
+                _csv_safe(f.branch),
+                _csv_safe(f.commit_sha),
+                _csv_safe(f.category),
+                _csv_safe(f.subcategory),
+                _csv_safe(f.root_cause),
+                round(f.confidence, 3),
+                f.retry_safe,
+                _csv_safe(f.owner_team),
+                _csv_safe(f.fingerprint),
+            ]
+        )
+    return buf.getvalue()

@@ -405,7 +405,8 @@ def test_razorpay_lemonsqueezy_and_dodo_webhooks(client: TestClient):
     )
     assert client.get("/api/v1/auth/me", headers=headers).json()["organization"]["plan_tier"] == "enterprise"
 
-    # Cancel via Dodo -> back to free
+    # Cancel via Dodo -> back to free (distinct webhook-id for idempotency)
+    cancel_msg_id = "msg_002"
     dodo_cancel = json.dumps(
         {
             "type": "subscription.cancelled",
@@ -413,14 +414,14 @@ def test_razorpay_lemonsqueezy_and_dodo_webhooks(client: TestClient):
         }
     ).encode("utf-8")
     cancel_sig = base64.b64encode(
-        hmac.new(b"dodo_secret_bytes_32", f"{msg_id}.{ts}.".encode() + dodo_cancel, hashlib.sha256).digest()
+        hmac.new(b"dodo_secret_bytes_32", f"{cancel_msg_id}.{ts}.".encode() + dodo_cancel, hashlib.sha256).digest()
     ).decode("utf-8")
     assert (
         client.post(
             "/api/v1/webhooks/dodo",
             content=dodo_cancel,
             headers={
-                "webhook-id": msg_id,
+                "webhook-id": cancel_msg_id,
                 "webhook-timestamp": ts,
                 "webhook-signature": f"v1,{cancel_sig}",
                 "Content-Type": "application/json",

@@ -50,11 +50,17 @@ def init_db() -> None:
 def _ensure_column_migrations() -> None:
     """Idempotently add newly introduced columns on existing SQLite/PostgreSQL databases."""
     inspector = inspect(engine)
-    if "users" in inspector.get_table_names():
+    tables = set(inspector.get_table_names())
+    if "users" in tables:
         cols = {c["name"] for c in inspector.get_columns("users")}
         if "token_version" not in cols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1"))
+    if "repositories" in tables:
+        cols = {c["name"] for c in inspector.get_columns("repositories")}
+        if "max_auto_retries" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE repositories ADD COLUMN max_auto_retries INTEGER NOT NULL DEFAULT 2"))
 
 
 def get_db() -> Generator[Session, None, None]:

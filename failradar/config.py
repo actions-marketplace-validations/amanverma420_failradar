@@ -19,7 +19,11 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60 * 24  # 24 hours (revocable via token_version)
     cors_origins: str = ""  # Optional comma-separated extra origins
     rate_limit_enabled: bool = True
+    trust_proxy_headers: bool = False  # Enable behind Render/Nginx/Cloudflare
+    redis_url: str = ""  # Optional redis://host:6379/0 for distributed rate limiting
     webhook_replay_tolerance_seconds: int = 300  # 5 minutes
+    default_max_auto_retries: int = 2
+    auto_retry_cooldown_seconds: int = 120
 
     # Database
     database_url: str = "sqlite:///./failradar.db"

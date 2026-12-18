@@ -667,11 +667,20 @@ async function openFailureDetail(failureId) {
           )
           .join("")}</div></div>`
       : "";
+    const feedbackHtml = `
+      <div class="item-row mt-16">
+        <span class="small strong">Was this root-cause diagnosis accurate?</span>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-secondary btn-sm" onclick="submitFailureFeedback('${f.id}','correct')">Accurate ✓</button>
+          <button class="btn btn-danger btn-sm" onclick="submitFailureFeedback('${f.id}','incorrect')">Inaccurate ✕</button>
+        </div>
+      </div>`;
     document.getElementById("detail-body").innerHTML =
       renderAnalysisHTML(f) +
+      feedbackHtml +
       simHtml +
       (f.raw_log_excerpt
-        ? `<details class="mt-16"><summary class="small muted" style="cursor:pointer">Raw Console Log Excerpt</summary><pre class="code-block mt-12">${esc(f.raw_log_excerpt)}</pre></details>`
+        ? `<details class="mt-16"><summary class="small muted" style="cursor:pointer">Raw Console Log Excerpt (secrets scrubbed)</summary><pre class="code-block mt-12">${esc(f.raw_log_excerpt)}</pre></details>`
         : "");
     document.getElementById("detail-modal").classList.remove("hidden");
   } catch (e) {
@@ -885,6 +894,8 @@ async function loadIntegrations() {
     <div class="diag-kv"><span>GitHub Actions Webhook URL (workflow_job / workflow_run)</span><strong class="mono small">${origin}/api/v1/webhooks/github/${esc(org.slug)}</strong></div>
     <div class="diag-kv"><span>GitLab CI Webhook URL (Job events)</span><strong class="mono small">${origin}/api/v1/webhooks/gitlab/${esc(org.slug)}</strong></div>
     <div class="diag-kv"><span>Jenkins Webhook URL</span><strong class="mono small">${origin}/api/v1/webhooks/jenkins/${esc(org.slug)}</strong></div>
+    <div class="diag-kv"><span>CircleCI Webhook URL</span><strong class="mono small">${origin}/api/v1/webhooks/circleci/${esc(org.slug)}</strong></div>
+    <div class="diag-kv"><span>Azure DevOps Webhook URL</span><strong class="mono small">${origin}/api/v1/webhooks/azure/${esc(org.slug)}</strong></div>
     <div class="diag-kv" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
       <div><span>Organization Webhook Secret</span><strong class="mono small">${esc(org.webhook_secret || "Admin only")}</strong></div>
       <button class="btn btn-secondary btn-sm" onclick="rotateWebhookSecret()">Rotate</button>
@@ -1377,6 +1388,38 @@ async function deleteWorkspacePrompt() {
     state.me = null;
     localStorage.removeItem("failradar_token");
     showLanding();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function submitFailureFeedback(failureId, verdict) {
+  try {
+    await api(`/api/v1/failures/${failureId}/feedback`, {
+      method: "POST",
+      body: JSON.stringify({ verdict }),
+    });
+    toast(`Feedback recorded (${verdict}). Thank you!`, "success");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function downloadFailuresCsv() {
+  try {
+    const resp = await fetch("/api/v1/failures/export.csv", {
+      headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+    });
+    if (!resp.ok) throw new Error("Failed to export CSV");
+    const csvText = await resp.text();
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `failradar-failures-${state.me?.organization?.slug || "export"}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("CSV exported", "success");
   } catch (e) {
     toast(e.message, "error");
   }

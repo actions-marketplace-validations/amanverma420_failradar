@@ -9,9 +9,12 @@ from failradar.core.fingerprint import (
     extract_failing_tests,
 )
 from failradar.core.flakiness import evaluate_flakiness
-from failradar.core.models import AnalysisReport, FailureCategory, HistoricalContext
+from failradar.core.llm_fallback import redact_secrets
+from failradar.core.models import AnalysisReport, EvidenceSnippet, FailureCategory, HistoricalContext
 from failradar.core.normalizer import normalize_log
 from failradar.core.rules import CLASSIFICATION_RULES, ClassificationRule
+
+MAX_SCAN_LINES = 6000
 
 
 class FailureAnalyzer:
@@ -28,26 +31,60 @@ class FailureAnalyzer:
         provider: str = "generic",
         history: HistoricalContext | None = None,
     ) -> AnalysisReport:
-        lines = normalize_log(raw_log)
+        all_lines = normalize_log(raw_log)
+        total_line_count = len(all_lines)
+        # Keep scanning fast and bounded on massive logs (preserve head + tail where errors live)
+        if total_line_count > MAX_SCAN_LINES:
+            lines = all_lines[:1000] + all_lines[-(MAX_SCAN_LINES - 1000) :]
+        else:
+            lines = all_lines
+
         joined = "\n".join(lines)
         exit_code = extract_exit_code(lines)
         failing_tests = extract_failing_tests(lines)
 
-        matched_rule: ClassificationRule | None = None
-        matched_line_idx: int | None = None
-        best_score = -1
-
+        matches: list[tuple[int, ClassificationRule, int | None]] = []
         for rule in self.rules:
             line_idx = self._find_rule_match_line(lines, joined, rule)
             code_match = exit_code is not None and exit_code in rule.exit_codes
             if line_idx is not None or code_match:
                 score = rule.priority + (3 if line_idx is not None else 0)
-                if score > best_score:
-                    best_score = score
-                    matched_rule = rule
-                    matched_line_idx = line_idx
+                matches.append((score, rule, line_idx))
 
-        evidence = extract_evidence(lines, primary_line_idx=matched_line_idx)
+        matches.sort(key=lambda item: item[0], reverse=True)
+        matched_rule = matches[0][1] if matches else None
+        matched_line_idx = matches[0][2] if matches else None
+
+        # Multi-error detection: capture distinct secondary failure modes in the same build
+        secondary_findings: list[dict[str, object]] = []
+        if len(matches) > 1 and matched_rule is not None:
+            seen_subcats = {matched_rule.subcategory}
+            for _sc, rule, lidx in matches[1:]:
+                if rule.subcategory in seen_subcats:
+                    continue
+                seen_subcats.add(rule.subcategory)
+                secondary_findings.append(
+                    {
+                        "rule_id": rule.rule_id,
+                        "category": rule.category.value,
+                        "subcategory": rule.subcategory,
+                        "root_cause": rule.root_cause,
+                        "retry_safe": rule.retry_safe,
+                        "line_number": (lidx + 1) if lidx is not None else None,
+                    }
+                )
+                if len(secondary_findings) >= 4:
+                    break
+
+        raw_evidence = extract_evidence(lines, primary_line_idx=matched_line_idx)
+        evidence = [
+            EvidenceSnippet(
+                line_number=e.line_number,
+                content=redact_secrets(e.content),
+                highlight=e.highlight,
+            )
+            for e in raw_evidence
+        ]
 
         if matched_rule is not None:
             primary_line = (
@@ -109,12 +146,23 @@ class FailureAnalyzer:
         if similar_count >= 2:
             confidence = min(0.99, confidence + 0.03)
 
-        fingerprint, signature = compute_fingerprint(
+        fingerprint, raw_signature = compute_fingerprint(
             rule_id=rule_id,
             primary_error_line=primary_line,
             failing_tests=failing_tests,
             category=category.value,
         )
+        signature = redact_secrets(raw_signature)
+
+        # Conservative multi-error retry safety: if a secondary code/security failure also fired, do NOT mark retry_safe
+        if retry_safe and any(
+            sf["category"] in ("code_defect", "security", "dependency", "configuration")
+            for sf in secondary_findings
+        ):
+            retry_safe = False
+            retry_reason = (
+                "Primary error looks transient, but a secondary deterministic failure was also detected in this build."
+            )
 
         return AnalysisReport(
             fingerprint=fingerprint,
@@ -137,7 +185,8 @@ class FailureAnalyzer:
             similar_failures_count=similar_count,
             similar_run_ids=similar_runs,
             estimated_minutes_saved=est_saved,
-            log_line_count=len(lines),
+            log_line_count=total_line_count,
+            secondary_findings=secondary_findings,
             metadata={"job_name": job_name, "provider": provider},
         )
 

@@ -1,10 +1,12 @@
-"""OWASP security headers middleware and sliding-window IP rate limiter."""
+"""OWASP security headers middleware and sliding-window IP rate limiter (in-memory or Redis)."""
 
 from __future__ import annotations
 
+import socket
 import threading
 import time
 from collections import deque
+from urllib.parse import urlparse
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -25,9 +27,11 @@ def reset_rate_limiter() -> None:
 
 
 def _client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for", "")
-    if xff:
-        return xff.split(",")[0].strip()
+    settings = get_settings()
+    if settings.trust_proxy_headers:
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            return xff.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 
@@ -41,6 +45,32 @@ def _rate_limit_rule(path: str) -> tuple[str, int, int] | None:
     return None
 
 
+def _redis_incr_window(redis_url: str, key: str, window_seconds: int) -> int | None:
+    """Minimal zero-dependency Redis RESP INCR + EXPIRE counter for multi-instance deployments."""
+    try:
+        parsed = urlparse(redis_url)
+        host = parsed.hostname or "localhost"
+        port = parsed.port or 6379
+        password = parsed.password
+        with socket.create_connection((host, port), timeout=1.0) as sock:
+            def _cmd(*parts: str) -> str:
+                buf = f"*{len(parts)}\r\n" + "".join(f"${len(p.encode())}\r\n{p}\r\n" for p in parts)
+                sock.sendall(buf.encode("utf-8"))
+                return sock.recv(256).decode("utf-8", errors="ignore")
+
+            if password:
+                _cmd("AUTH", password)
+            resp = _cmd("INCR", key)
+            if not resp.startswith(":"):
+                return None
+            count = int(resp[1:].splitlines()[0])
+            if count == 1:
+                _cmd("EXPIRE", key, str(window_seconds))
+            return count
+    except Exception:
+        return None
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         settings = get_settings()
@@ -52,9 +82,26 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         bucket_name, max_requests, window_seconds = rule
-        key = f"{bucket_name}:{_client_ip(request)}"
-        now = time.monotonic()
+        ip = _client_ip(request)
+        key = f"fr:rl:{bucket_name}:{ip}"
 
+        # Optional distributed Redis counter when FAILRADAR_REDIS_URL is configured
+        if settings.redis_url:
+            window_slot = int(time.time() // window_seconds)
+            redis_count = _redis_incr_window(settings.redis_url, f"{key}:{window_slot}", window_seconds)
+            if redis_count is not None:
+                if redis_count > max_requests:
+                    return JSONResponse(
+                        status_code=429,
+                        content={"detail": "Too many requests. Please slow down and try again shortly."},
+                        headers={"Retry-After": str(window_seconds), "X-RateLimit-Remaining": "0"},
+                    )
+                response = await call_next(request)
+                response.headers["X-RateLimit-Remaining"] = str(max(0, max_requests - redis_count))
+                return response
+
+        # Fallback: thread-safe in-memory sliding window
+        now = time.monotonic()
         with _RL_LOCK:
             if len(_RL_BUCKETS) > _MAX_TRACKED_KEYS:
                 _RL_BUCKETS.clear()
@@ -91,7 +138,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
         is_https = (
             settings.base_url.startswith("https://")
-            or request.headers.get("x-forwarded-proto", "").lower() == "https"
+            or (settings.trust_proxy_headers and request.headers.get("x-forwarded-proto", "").lower() == "https")
         )
         if is_https:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"

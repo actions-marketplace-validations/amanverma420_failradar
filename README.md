@@ -1,118 +1,183 @@
-# FailRadar — Universal CI/CD Failure Intelligence & Auto-Triage
+# FailRadar
 
-**Live SaaS & No-Signup Sandbox:** https://failradar-saas.onrender.com  
-**Interactive API Docs:** https://failradar-saas.onrender.com/docs  
-**GitHub Repository:** https://github.com/amanverma420/failradar
+**Deterministic CI/CD Failure Intelligence, Flaky Test Tracking & Safe Auto-Triage**
 
-**FailRadar** is an open-core developer infrastructure product and multi-tenant SaaS control plane that sits between CI/CD pipelines (**GitHub Actions, GitLab CI, Jenkins**) and engineering teams.
+- **Live Hosted App & In-Memory Sandbox:** https://failradar-saas.onrender.com
+- **Security Architecture:** https://failradar-saas.onrender.com/security
+- **Interactive OpenAPI Docs:** https://failradar-saas.onrender.com/docs
+- **GitHub Repository:** https://github.com/amanverma420/failradar
+- **PyPI Package:** `pip install failradar`
 
-Instead of forcing developers to dig through thousands of raw log lines after every red build, FailRadar deterministically:
-- **Fingerprints & clusters** identical failures across branches and repositories.
-- **Classifies root causes** (`infrastructure`, `flaky_test`, `dependency`, `configuration`, `code_defect`, `security`) in under 50ms.
-- **Answers "Is it safe to retry?"** with evidence snippets, likely owner team, and concrete next steps.
-- **Tracks flaky tests** using historical occurrence & oscillation signals.
-- **Posts clean PR triage comments** and triggers **automated safe retries** (Team/Enterprise).
-- **Summarizes CI reliability metrics** (failure counts, retry-safe ratios, recurring clusters, and flaky tests).
+FailRadar sits between your existing CI/CD pipelines (**GitHub Actions, GitLab CI, Jenkins, CircleCI, Azure DevOps**) and your engineering team. Instead of scrolling through thousands of raw console lines after every red build, FailRadar fingerprints the failure, classifies the root cause in under 1ms, highlights the exact evidence lines, detects multi-error builds, tracks statistical flakiness across JUnit XML pass/fail runs, and tells developers whether retrying is safe.
 
 ---
 
-## Quick Start (Local Development — 60 Seconds)
+## Architecture
+
+```text
+  GitHub Actions / GitLab CI / Jenkins / CircleCI / Azure DevOps / CLI
+                                  |
+                                  v
+  +-------------------------------------------------------------------+
+  |  FailRadar API & Webhook Control Plane (FastAPI + Rate Limiter)   |
+  |  HMAC-SHA256 Fail-Closed Webhooks + Idempotency + Replay Guard    |
+  +-------------------------------------------------------------------+
+         |                        |                        |
+         v                        v                        v
+  +--------------+       +----------------+       +-------------------+
+  | Core Engine  |       | JUnit & Flaky  |       | Multi-Tenant SaaS |
+  | (Apache-2.0) |       | Pass/Fail DB   |       | Auth, RBAC, Keys  |
+  | Normalizer   |       | Same-SHA Flips |       | Custom Rules      |
+  | Fingerprint  |       | First-Failing  |       | Billing Webhooks  |
+  | 30+ Rules    |       | Commit Finder  |       | Audit & GDPR      |
+  | Multi-Error  |       +----------------+       +-------------------+
+  +--------------+                                         |
+         |                                                 v
+         +---------> PR Comments / GitHub Check Runs / Slack / Auto-Retry
+                     (Guardrails: confidence >= 0.85, max retries, cooldown)
+```
+
+---
+
+## Quick Start
+
+### 1. Local Open-Source CLI (Free Forever, Offline)
 
 ```bash
-# 1. Install in editable mode
-pip install -e .
+pip install failradar
 
-# 2. Launch the FailRadar SaaS Web Dashboard & API
+# Analyze any build log file or piped output
+failradar analyze path/to/build.log --job docker-build
+cat ci.log | failradar analyze --format json
+cat ci.log | failradar analyze --format markdown
+
+# Automation exit codes: 0 = retry-safe, 2 = fix required, 3 = security block
+failradar analyze build.log --strict-exit
+
+# Parse JUnit XML locally or upload pass/fail results to SaaS
+failradar junit reports/junit.xml --repo owner/repo --sha $GITHUB_SHA
+```
+
+### 2. Sample Input & Output
+
+Input:
+```text
+#4 ERROR: unexpected status code https://registry-1.docker.io/v2/library/python/manifests: 429 Too Many Requests
+##[error]toomanyrequests: You have reached your pull rate limit.
+Process completed with exit code 1.
+```
+
+Output:
+```text
+Classification : INFRASTRUCTURE / docker_registry_rate_limit (97% confidence)
+Root Cause     : Docker Hub pull rate limit exceeded (429 Too Many Requests)
+Retry Safe?    : YES (safe to retry) -- Transient registry throttle
+Owner Team     : Platform / SRE
+Fingerprint    : fp_...
+```
+
+### 3. Repository-Local Rules (`.failradar.yml`)
+
+Commit custom rules right inside any repository:
+```yaml
+default_job: backend-ci
+provider: github_actions
+rules:
+  - name: Internal Artifactory 503
+    pattern: "artifactory\\.corp.*503"
+    category: infrastructure
+    root_cause: Internal Artifactory proxy returned 503
+    retry_safe: true
+    owner_team: Platform / SRE
+    suggested_action: Retry job or check internal registry health.
+```
+
+---
+
+## CI/CD Integration Examples
+
+### GitHub Actions (Drop-In Action)
+```yaml
+- name: Triage CI Failure with FailRadar
+  if: failure()
+  uses: amanverma420/failradar@v1
+  with:
+    log-file: ci-build.log
+    api-url: https://failradar-saas.onrender.com
+    api-key: ${{ secrets.FAILRADAR_API_KEY }}
+    post-pr-comment: "true"
+```
+
+### GitLab CI / Jenkins / CircleCI / Azure DevOps
+Configure inbound webhooks under **Integrations & Alerts** in your FailRadar workspace:
+- GitHub Actions: `POST /api/v1/webhooks/github/{org_slug}` (`X-Hub-Signature-256`)
+- Hosted GitHub App (RS256 zero-PAT): `POST /api/v1/webhooks/github-app`
+- GitLab CI: `POST /api/v1/webhooks/gitlab/{org_slug}` (`X-Gitlab-Token`)
+- Jenkins: `POST /api/v1/webhooks/jenkins/{org_slug}` (`X-Jenkins-Token`)
+- CircleCI: `POST /api/v1/webhooks/circleci/{org_slug}` (`Circleci-Signature`)
+- Azure DevOps: `POST /api/v1/webhooks/azure/{org_slug}` (`X-Azure-DevOps-Token`)
+
+---
+
+## Self-Hosting & Production Deployment
+
+### Local / Server
+```bash
 failradar server --port 8000
 ```
 
-Open **http://localhost:8000** in your browser:
-- Test the **Live Sandbox** right on the landing page (in-memory only, no login needed).
-- Create a workspace via email or GitHub OAuth to track your real CI builds.
-- Interactive OpenAPI docs are available at **http://localhost:8000/docs**.
-
-### Production Deployment (Docker + PostgreSQL + Redis)
-
+### Docker Compose (PostgreSQL + Redis)
 ```bash
 cp .env.example .env
 docker compose up --build -d
 ```
 
----
-
-## Open-Source CLI Usage
-
-Analyze any CI log completely offline (free forever):
-
+### Kubernetes Helm Chart
 ```bash
-failradar analyze path/to/build.log --job unit-tests
-cat ci.log | failradar analyze --format json
-cat ci.log | failradar analyze --format markdown
+helm install failradar ./charts/failradar \
+  --set secrets.secretKey="$(openssl rand -hex 32)" \
+  --set secrets.databaseUrl="postgresql+psycopg://user:pass@postgres:5432/failradar"
 ```
 
-Or persist analyses into your FailRadar SaaS workspace for historical clustering, flakiness scoring, Slack alerts, and ROI tracking:
-
+### Database Migrations (Alembic)
 ```bash
-export FAILRADAR_API_URL=https://failradar-saas.onrender.com
-export FAILRADAR_API_KEY=<your-api-key-from-dashboard>
-failradar analyze path/to/build.log --repo owner/repo --job integration-tests
-```
-
-Generate a drop-in GitHub Actions workflow in any repository:
-
-```bash
-failradar init-action
+alembic upgrade head
 ```
 
 ---
 
-## Architecture (Core Engine + Adapter Layer + SaaS Control Plane)
+## Security Model
 
-```
-failradar/
-├── core/          # Apache-2.0 Open-Source Engine (zero SaaS lock-in)
-│   ├── normalizer.py     # ANSI stripping & volatile token scrubbing
-│   ├── fingerprint.py    # Deterministic SHA-256 signatures & stack/test extraction
-│   ├── rules.py          # 20+ high-precision CI/CD failure rules
-│   ├── flakiness.py      # Historical flakiness & oscillation scorer
-│   └── analyzer.py       # AnalysisEngine + GitHub PR Markdown generator
-├── adapters/      # CI-Agnostic Provider Layer
-│   ├── base.py           # CIProvider ABC
-│   ├── github_actions.py # HMAC webhook, log fetcher, idempotent PR bot, safe retry
-│   ├── gitlab_ci.py      # Job webhook, trace fetcher, MR notes, retry
-│   ├── jenkins.py        # Webhook & consoleText log fetcher
-│   └── notifications.py  # Slack Block Kit & generic webhook alerts
-├── saas/          # Commercial Multi-Tenant Control Plane
-│   ├── models.py         # Org, User, Membership, ApiKey, Repo, Cluster, Failure, Alert, Audit
-│   ├── security.py       # Scrypt password hashing, JWT auth, fr_live_ API keys
-│   ├── billing.py        # Free / Pro / Team / Enterprise quotas & Stripe Checkout + Webhooks
-│   └── service.py        # Historical correlation, clustering & executive ROI analytics
-├── api/           # FastAPI REST & Webhook API
-└── cli/           # `failradar` Developer CLI
-action/            # Reusable GitHub Action (composite action + PR comment + Job Summary)
-web/               # SaaS Landing Page, Live Sandbox, ROI Calculator & Dashboard SPA
-```
+Full details at `/security` ([web/security.html](web/security.html)):
+- **Auth:** Salted `scrypt` password hashing, constant-time login mitigation, short-lived revocable JWTs (`token_version`, `iss`, `aud`, `jti`), and one-time 60s GitHub OAuth code exchange.
+- **API Keys:** SHA-256 hashed at rest with least-privilege `service` vs `admin` scope enforcement.
+- **Webhooks:** Fail-closed HMAC verification, 5-minute replay window protection, and idempotency ledger (`ProcessedWebhookEvent`).
+- **Defenses:** Automatic secret scrubbing on logs/evidence/exports/LLM calls, strict HTTPS + non-private IP SSRF blocking, ReDoS regex guard, XXE XML rejection, CSV formula escaping, OWASP security headers, strict CORS, and Redis/in-memory rate limiting.
+- **Billing Safety:** Sandbox instant plan upgrades are automatically disabled when `FAILRADAR_ENV=production`.
 
 ---
 
-## Monetization & Pricing Tiers Built In
+## Plans & Open-Core Boundaries
 
-| Plan | Price | Monthly Analyses | Repos | Commercial Features |
-| :--- | :--- | :--- | :--- | :--- |
-| **Community Free** | $0/mo | 100 | 2 | Open-source CLI, GitHub Action, 7-day history |
-| **Pro** | $49/mo | 2,500 | 15 | PR Auto-Triage Bot, Slack Alerts, 90-day flaky history |
-| **Team** | $199/mo | 15,000 | 100 | Auto Safe-Retry, cross-repo clusters, RBAC & Audit Logs |
-| **Enterprise** | $999/mo+ | Unlimited | Unlimited | Self-hosted Docker/K8s, custom rules, SAML SSO, SLA |
-
-### Turning On Real Stripe Revenue
-1. Create recurring Price IDs in Stripe Dashboard for Pro ($49), Team ($199), and Enterprise ($999).
-2. Set `FAILRADAR_STRIPE_SECRET_KEY`, `FAILRADAR_STRIPE_WEBHOOK_SECRET`, and the three `FAILRADAR_STRIPE_PRICE_*` env vars in `.env`.
-3. Point Stripe's webhook to `https://your-domain.com/api/v1/webhooks/stripe` listening for `checkout.session.completed` and `customer.subscription.deleted`.
+| Plan | Price | Monthly Analyses | Repos | Retention | Features |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Community Free** | $0/mo | 100 | 2 | 7 days | Apache-2.0 CLI, GitHub Action, PR triage |
+| **Pro** | $49/mo | 2,500 | 15 | 90 days | PR Bot, Slack alerts, JUnit flaky intelligence |
+| **Team** | $199/mo | 15,000 | 100 | 365 days | Guardrailed auto-retry, Custom Rules, Team RBAC, Audit Logs |
+| **Enterprise** | $999/mo | Unlimited | Unlimited | 3 years | Self-hosted Helm/Docker VPC, Prometheus `/metrics`, SLA |
 
 ---
 
-## Running Tests
+## Testing & Benchmark
 
 ```bash
+# Run full automated test suite (engine, API, security, enterprise, production hardening)
 pytest -v
+
+# Run 50-case deterministic accuracy & large-log latency benchmark
+python benchmarks/run_benchmark.py
 ```
+
+## License
+
+Open-source core engine, CLI, and GitHub Action are licensed under **Apache-2.0** ([LICENSE](LICENSE)).

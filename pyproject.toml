@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "failradar"
-version = "1.0.0"
+version = "2.1.0"
 description = "Universal CI/CD Failure Intelligence & Auto-Triage Platform (Open-Core + SaaS)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,7 +12,7 @@ license = "Apache-2.0"
 authors = [
     { name = "FailRadar Engineering" }
 ]
-keywords = ["ci-cd", "devops", "github-actions", "gitlab-ci", "jenkins", "flaky-tests", "observability"]
+keywords = ["ci-cd", "devops", "github-actions", "gitlab-ci", "jenkins", "circleci", "azure-devops", "flaky-tests"]
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.30.0",
@@ -28,6 +28,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
+    "alembic>=1.13.0",
 ]
 postgres = [
     "psycopg[binary]>=3.1.0",
@@ -36,8 +37,23 @@ postgres = [
 [project.scripts]
 failradar = "failradar.cli.main:cli"
 
-[tool.setuptools.packages.find]
-include = ["failradar*"]
+[tool.setuptools]
+packages = [
+    "failradar",
+    "failradar.core",
+    "failradar.adapters",
+    "failradar.saas",
+    "failradar.api",
+    "failradar.cli",
+    "failradar.web_assets",
+]
+
+[tool.setuptools.package-dir]
+"failradar" = "failradar"
+"failradar.web_assets" = "web"
+
+[tool.setuptools.package-data]
+"failradar.web_assets" = ["*.html", "*.css", "*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -37,16 +37,21 @@ class CreateApiKeyRequest(BaseModel):
 
 
 class CreateRepoRequest(BaseModel):
-    provider: str = Field(default="github_actions", pattern="^(github_actions|gitlab_ci|jenkins|generic)$")
+    provider: str = Field(
+        default="github_actions",
+        pattern="^(github_actions|gitlab_ci|jenkins|circleci|azure_devops|generic)$",
+    )
     full_name: str = Field(..., min_length=2, max_length=255)
     default_branch: str = "main"
     auto_comment_pr: bool = True
     auto_retry_safe_failures: bool = False
+    max_auto_retries: int = Field(default=2, ge=0, le=5)
 
 
 class UpdateRepoRequest(BaseModel):
     auto_comment_pr: bool | None = None
     auto_retry_safe_failures: bool | None = None
+    max_auto_retries: int | None = Field(default=None, ge=0, le=5)
 
 
 class CreateAlertRequest(BaseModel):
@@ -180,6 +185,7 @@ def list_repositories(auth: AuthContext = Depends(get_auth_context), db: Session
                 "default_branch": r.default_branch,
                 "auto_comment_pr": r.auto_comment_pr,
                 "auto_retry_safe_failures": r.auto_retry_safe_failures,
+                "max_auto_retries": r.max_auto_retries,
                 "created_at": r.created_at.isoformat() if r.created_at else None,
             }
             for r in repos
@@ -221,6 +227,7 @@ def create_repository(
         default_branch=payload.default_branch.strip(),
         auto_comment_pr=payload.auto_comment_pr,
         auto_retry_safe_failures=payload.auto_retry_safe_failures,
+        max_auto_retries=payload.max_auto_retries,
     )
     db.add(repo)
     db.flush()
@@ -254,11 +261,14 @@ def update_repository(
         repo.auto_comment_pr = payload.auto_comment_pr
     if payload.auto_retry_safe_failures is not None:
         repo.auto_retry_safe_failures = payload.auto_retry_safe_failures
+    if payload.max_auto_retries is not None:
+        repo.max_auto_retries = payload.max_auto_retries
     db.commit()
     return {
         "id": repo.id,
         "auto_comment_pr": repo.auto_comment_pr,
         "auto_retry_safe_failures": repo.auto_retry_safe_failures,
+        "max_auto_retries": repo.max_auto_retries,
     }
 
 
@@ -365,7 +375,19 @@ async def billing_checkout(
     db: Session = Depends(get_db),
 ):
     result = await create_checkout_session(auth.org, payload.target_tier, auth.actor_email)
-    # In sandbox mode (no Stripe secret key configured), activate tier immediately for local testing
+    settings = get_settings()
+    # CRITICAL PRODUCTION GUARD: never allow sandbox instant self-upgrades to paid tiers in production
+    if (
+        result["mode"] == "sandbox_instant"
+        and payload.target_tier != "free"
+        and settings.env.lower() == "production"
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail="Live payment gateway is required to upgrade to paid plans in production.",
+        )
+
+    # In non-production sandbox mode (or downgrading to free), update plan immediately
     if result["mode"] == "sandbox_instant":
         old_tier = auth.org.plan_tier
         auth.org.plan_tier = payload.target_tier

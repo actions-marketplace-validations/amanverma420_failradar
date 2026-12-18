@@ -101,6 +101,7 @@ class Repository(Base):
     default_branch: Mapped[str] = mapped_column(String(120), default="main")
     auto_comment_pr: Mapped[bool] = mapped_column(Boolean, default=True)
     auto_retry_safe_failures: Mapped[bool] = mapped_column(Boolean, default=False)
+    max_auto_retries: Mapped[int] = mapped_column(Integer, default=2)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     organization: Mapped["Organization"] = relationship(back_populates="repositories")
@@ -250,6 +251,35 @@ class GitHubInstallation(Base):
     account_login: Mapped[str] = mapped_column(String(160), default="")
     account_type: Mapped[str] = mapped_column(String(48), default="Organization")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProcessedWebhookEvent(Base):
+    """Idempotency ledger preventing duplicate webhook processing across CI & billing retries."""
+
+    __tablename__ = "processed_webhook_events"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("whe"))
+    provider: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    event_key: Mapped[str] = mapped_column(String(160), unique=True, index=True, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class DiagnosisFeedback(Base):
+    """Developer feedback on classification accuracy for confidence calibration."""
+
+    __tablename__ = "diagnosis_feedback"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("fbk"))
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    failure_id: Mapped[str] = mapped_column(ForeignKey("build_failures.id", ondelete="CASCADE"), index=True)
+    actor_email: Mapped[str] = mapped_column(String(255), default="")
+    verdict: Mapped[str] = mapped_column(String(24), nullable=False)  # correct | incorrect
+    corrected_category: Mapped[str] = mapped_column(String(48), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    predicted_category: Mapped[str] = mapped_column(String(48), default="")
+    predicted_confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 class AuditLog(Base):

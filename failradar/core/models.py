@@ -67,6 +67,7 @@ class AnalysisReport:
     similar_run_ids: list[str] = field(default_factory=list)
     estimated_minutes_saved: float = 20.0
     log_line_count: int = 0
+    secondary_findings: list[dict[str, Any]] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -92,6 +93,7 @@ class AnalysisReport:
             "similar_run_ids": self.similar_run_ids,
             "estimated_minutes_saved": self.estimated_minutes_saved,
             "log_line_count": self.log_line_count,
+            "secondary_findings": self.secondary_findings,
             "metadata": self.metadata,
         }
 
@@ -143,6 +145,10 @@ class AnalysisReport:
         if self.failing_tests:
             test_list = ", ".join(f"`{t}`" for t in self.failing_tests[:5])
             lines.append(f"| **Failing Tests** | {test_list} |")
+
+        if self.secondary_findings:
+            extra_issues = "; ".join(f"`{sf['category']}`: {sf['root_cause']}" for sf in self.secondary_findings[:3])
+            lines.append(f"| **Additional Signals** | {extra_issues} |")
 
         lines.extend(["", f"**Summary:** {self.summary}", ""])
 

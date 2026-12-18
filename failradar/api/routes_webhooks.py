@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from failradar.adapters import GitHubActionsAdapter, GitLabCIAdapter, JenkinsAdapter
+from failradar.adapters import (
+    AzureDevOpsAdapter,
+    CircleCIAdapter,
+    GitHubActionsAdapter,
+    GitLabCIAdapter,
+    JenkinsAdapter,
+)
 from failradar.adapters.github_app import (
     create_github_check_run,
     get_installation_access_token,
@@ -25,6 +32,7 @@ from failradar.saas.billing import (
 from failradar.saas.database import get_db
 from failradar.saas.models import GitHubInstallation, Organization, Repository
 from failradar.saas.service import ingest_failure, record_audit
+from failradar.saas.v2_service import can_safely_auto_retry, claim_webhook_idempotency
 
 router = APIRouter(prefix="/api/v1/webhooks", tags=["Webhooks"])
 
@@ -37,7 +45,12 @@ def _get_org_by_slug(db: Session, org_slug: str) -> Organization:
 
 
 @router.post("/github/{org_slug}")
-async def github_webhook(org_slug: str, request: Request, db: Session = Depends(get_db)):
+async def github_webhook(
+    org_slug: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     org = _get_org_by_slug(db, org_slug)
     settings = get_settings()
     raw_body = await request.body()
@@ -48,6 +61,12 @@ async def github_webhook(org_slug: str, request: Request, db: Session = Depends(
     # Always verify webhook signature (fail-closed: never bypass when header is omitted)
     if not secret or not adapter.verify_signature(raw_body, headers, secret):
         raise HTTPException(status_code=401, detail="Invalid or missing GitHub webhook signature")
+
+    delivery_id = headers.get("x-github-delivery") or headers.get("X-GitHub-Delivery") or ""
+    if delivery_id and not claim_webhook_idempotency(
+        db, provider="github", event_key=f"{org.slug}:{delivery_id}", event_type=headers.get("x-github-event", "")
+    ):
+        return {"status": "duplicate_ignored", "delivery_id": delivery_id}
 
     payload = json.loads(raw_body.decode("utf-8") or "{}")
     event = adapter.parse_webhook(payload, headers)
@@ -73,6 +92,7 @@ async def github_webhook(org_slug: str, request: Request, db: Session = Depends(
             pr_number=event.pr_number,
             actor=event.actor,
             run_url=event.run_url,
+            background_tasks=background_tasks,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=402, detail=str(exc)) from exc
@@ -109,15 +129,29 @@ async def github_webhook(org_slug: str, request: Request, db: Session = Depends(
             dashboard_url=f"{settings.base_url}/#failures/{failure.id}",
         )
 
-    # Automated Safe Retry (Team / Enterprise)
-    if (
-        plan.auto_retry_enabled
-        and report.retry_safe
-        and repo
-        and repo.auto_retry_safe_failures
-    ):
-        if await adapter.retry_job(event):
+    # Automated Safe Retry with strict guardrails (Team / Enterprise)
+    retry_guard_reason = ""
+    if plan.auto_retry_enabled and repo and repo.auto_retry_safe_failures:
+        allowed, retry_guard_reason = can_safely_auto_retry(
+            db,
+            org=org,
+            repo=repo,
+            repo_name=event.repo_full_name,
+            job_name=event.job_name,
+            commit_sha=event.commit_sha,
+            report=report,
+        )
+        if allowed and await adapter.retry_job(event):
             failure.auto_retried = True
+            record_audit(
+                db,
+                org_id=org.id,
+                actor_email="auto-retry@failradar",
+                action="ci.auto_retry_triggered",
+                resource_type="build_failure",
+                resource_id=failure.id,
+                detail={"repo": event.repo_full_name, "job": event.job_name, "reason": retry_guard_reason},
+            )
 
     db.commit()
     return {
@@ -129,6 +163,7 @@ async def github_webhook(org_slug: str, request: Request, db: Session = Depends(
         "pr_commented": failure.pr_commented,
         "check_run_created": check_run_created,
         "auto_retried": failure.auto_retried,
+        "retry_guard_reason": retry_guard_reason,
     }
 
 
@@ -308,6 +343,112 @@ async def jenkins_webhook(org_slug: str, request: Request, db: Session = Depends
     }
 
 
+@router.post("/circleci/{org_slug}")
+async def circleci_webhook(
+    org_slug: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    org = _get_org_by_slug(db, org_slug)
+    raw_body = await request.body()
+    headers = dict(request.headers)
+    adapter = CircleCIAdapter()
+    if not org.webhook_secret or not adapter.verify_signature(raw_body, headers, org.webhook_secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing CircleCI signature")
+
+    payload = json.loads(raw_body.decode("utf-8") or "{}")
+    event_id = str(payload.get("id") or "")
+    if event_id and not claim_webhook_idempotency(
+        db, provider="circleci", event_key=f"{org.slug}:{event_id}", event_type=payload.get("type", "")
+    ):
+        return {"status": "duplicate_ignored", "event_id": event_id}
+
+    event = adapter.parse_webhook(payload, headers)
+    if event is None or event.status != "failed":
+        return {"status": "ignored", "reason": "Not a failed CircleCI job/workflow event"}
+
+    raw_log = await adapter.fetch_logs(event) or f"CircleCI job '{event.job_name}' failed on {event.repo_full_name}."
+    try:
+        failure, report = await ingest_failure(
+            db,
+            org,
+            raw_log=raw_log,
+            repo_name=event.repo_full_name,
+            provider=event.provider,
+            run_id=event.run_id,
+            job_id=event.job_id,
+            job_name=event.job_name,
+            branch=event.branch,
+            commit_sha=event.commit_sha,
+            actor=event.actor,
+            run_url=event.run_url,
+            background_tasks=background_tasks,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+
+    return {
+        "status": "analyzed",
+        "failure_id": failure.id,
+        "category": report.category.value,
+        "retry_safe": report.retry_safe,
+    }
+
+
+@router.post("/azure/{org_slug}")
+async def azure_devops_webhook(
+    org_slug: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    org = _get_org_by_slug(db, org_slug)
+    raw_body = await request.body()
+    headers = dict(request.headers)
+    adapter = AzureDevOpsAdapter()
+    if not org.webhook_secret or not adapter.verify_signature(raw_body, headers, org.webhook_secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing Azure DevOps webhook token")
+
+    payload = json.loads(raw_body.decode("utf-8") or "{}")
+    event_id = str(payload.get("id") or "")
+    if event_id and not claim_webhook_idempotency(
+        db, provider="azure_devops", event_key=f"{org.slug}:{event_id}", event_type=payload.get("eventType", "")
+    ):
+        return {"status": "duplicate_ignored", "event_id": event_id}
+
+    event = adapter.parse_webhook(payload, headers)
+    if event is None or event.status != "failed":
+        return {"status": "ignored", "reason": "Not a failed Azure DevOps build event"}
+
+    raw_log = await adapter.fetch_logs(event) or f"Azure DevOps build '{event.job_name}' failed."
+    try:
+        failure, report = await ingest_failure(
+            db,
+            org,
+            raw_log=raw_log,
+            repo_name=event.repo_full_name,
+            provider=event.provider,
+            run_id=event.run_id,
+            job_id=event.job_id,
+            job_name=event.job_name,
+            branch=event.branch,
+            commit_sha=event.commit_sha,
+            actor=event.actor,
+            run_url=event.run_url,
+            background_tasks=background_tasks,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=402, detail=str(exc)) from exc
+
+    return {
+        "status": "analyzed",
+        "failure_id": failure.id,
+        "category": report.category.value,
+        "retry_safe": report.retry_safe,
+    }
+
+
 def _apply_billing_update(
     db: Session,
     *,
@@ -371,6 +512,9 @@ async def stripe_billing_webhook(request: Request, db: Session = Depends(get_db)
 
     event = json.loads(raw_body.decode("utf-8") or "{}")
     event_type = event.get("type", "")
+    event_key = str(event.get("id") or hashlib.sha256(raw_body).hexdigest()[:32])
+    if not claim_webhook_idempotency(db, provider="stripe", event_key=event_key, event_type=event_type):
+        return {"received": True, "duplicate_ignored": True, "provider": "stripe", "type": event_type}
     obj = event.get("data", {}).get("object", {})
 
     if event_type == "checkout.session.completed":
@@ -492,6 +636,9 @@ async def dodo_billing_webhook(request: Request, db: Session = Depends(get_db)):
 
     event = json.loads(raw_body.decode("utf-8") or "{}")
     event_type = event.get("type", "")
+    event_key = request.headers.get("webhook-id") or hashlib.sha256(raw_body).hexdigest()[:32]
+    if not claim_webhook_idempotency(db, provider="dodo", event_key=event_key, event_type=event_type):
+        return {"received": True, "duplicate_ignored": True, "provider": "dodo", "type": event_type}
     data = event.get("data", {})
     meta = data.get("metadata") or {}
     sub_id = str(data.get("subscription_id") or data.get("payment_id") or "")
