@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
   <script>
     (function(){
       var t = localStorage.getItem("failradar_theme");
@@ -37,6 +37,7 @@
           <a href="#sandbox">Try a log</a>
           <a href="#coverage">Rule coverage</a>
           <a href="#pricing">Pricing</a>
+          <a href="/security">Security</a>
           <a href="/docs" target="_blank">API</a>
           <a href="https://github.com/amanverma420/failradar" target="_blank">GitHub</a>
         </nav>
@@ -289,7 +290,8 @@ L5  Process completed with exit code 1.</div>
             <a href="https://pypi.org/project/failradar/" target="_blank">PyPI Package</a>
           </div>
           <div class="footer-col">
-            <strong>Legal &amp; Support</strong>
+            <strong>Legal &amp; Trust</strong>
+            <a href="/security">Security &amp; Architecture</a>
             <a href="/terms">Terms of Service</a>
             <a href="/privacy">Privacy Policy</a>
             <a href="/refund">Refund Policy</a>
@@ -332,6 +334,7 @@ L5  Process completed with exit code 1.</div>
         <button class="nav-item" data-tab="clusters" onclick="switchTab('clusters')">Clusters &amp; Flaky Tests</button>
         <button class="nav-item" data-tab="analyzer" onclick="switchTab('analyzer')">Analyze &amp; Ingest Log</button>
         <button class="nav-item" data-tab="rules" onclick="switchTab('rules')">Custom Rules</button>
+        <button class="nav-item" data-tab="team" onclick="switchTab('team')">Team &amp; Access</button>
         <button class="nav-item" data-tab="integrations" onclick="switchTab('integrations')">Integrations &amp; Alerts</button>
         <button class="nav-item" data-tab="apikeys" onclick="switchTab('apikeys')">API Keys</button>
         <button class="nav-item" data-tab="billing" onclick="switchTab('billing')">Billing &amp; Plan</button>
@@ -479,14 +482,23 @@ L5  Process completed with exit code 1.</div>
         </div>
       </section>
 
-      <!-- TAB: CLUSTERS -->
+      <!-- TAB: CLUSTERS & JUNIT FLAKY INTELLIGENCE -->
       <section id="tab-clusters" class="tab-panel hidden">
         <div class="page-header">
           <div>
-            <h1>Failure Clusters &amp; Flaky Tests</h1>
-            <p class="muted small">Identical failures across branches and repos deduplicated by fingerprint.</p>
+            <h1>Failure Clusters &amp; Statistical Flaky Tests</h1>
+            <p class="muted small">Deduplicated log clusters plus pass/fail JUnit XML flakiness rates and first-failing regression commits.</p>
           </div>
+          <button class="btn btn-secondary" onclick="openJunitModal()">+ Upload JUnit XML Report</button>
         </div>
+        <div class="card mb-12">
+          <div class="card-header">
+            <h3>Statistical Flaky Tests &amp; Regression Commits (Pass + Fail History)</h3>
+            <span id="junit-stats-badge" class="badge badge-slate">0 executions</span>
+          </div>
+          <div id="flaky-junit-box" class="stack"></div>
+        </div>
+        <h3 class="mt-24 mb-12">Failure Fingerprint Clusters</h3>
         <div id="clusters-list" class="cluster-grid"></div>
       </section>
 
@@ -597,6 +609,44 @@ L5  Process completed with exit code 1.</div>
         </div>
       </section>
 
+      <!-- TAB: TEAM & RBAC -->
+      <section id="tab-team" class="tab-panel hidden">
+        <div class="page-header">
+          <div>
+            <h1>Team Members &amp; Role-Based Access</h1>
+            <p class="muted small">Invite engineers to your workspace and manage owner, admin, and member permissions.</p>
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><h3>Invite Teammate</h3></div>
+            <div class="form-row">
+              <div class="field">
+                <label>Work Email</label>
+                <input id="invite-email" class="input" type="email" placeholder="teammate@company.com" />
+              </div>
+              <div class="field">
+                <label>Role</label>
+                <select id="invite-role" class="input">
+                  <option value="member">Member (read &amp; triage)</option>
+                  <option value="admin">Admin (manage keys, rules &amp; billing)</option>
+                </select>
+              </div>
+            </div>
+            <button class="btn btn-primary" onclick="createTeamInvite()">Generate 7-Day Invite Link</button>
+            <div id="invite-link-banner" class="alert-banner hidden mt-12"></div>
+            <div class="mt-16">
+              <div class="small strong mb-12">Pending Invitations</div>
+              <div id="pending-invites-list" class="stack"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3>Active Workspace Members</h3></div>
+            <div id="team-members-list" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- TAB: INTEGRATIONS -->
       <section id="tab-integrations" class="tab-panel hidden">
         <div class="page-header">
@@ -688,12 +738,20 @@ L5  Process completed with exit code 1.</div>
             <div id="billing-usage-box" class="stack"></div>
           </div>
           <div class="card">
-            <div class="card-header"><h3>Workspace Settings</h3></div>
+            <div class="card-header"><h3>Workspace Settings &amp; Data Governance</h3></div>
             <div class="field">
               <label>Organization Name</label>
               <input id="settings-org-name" class="input" />
             </div>
-            <button class="btn btn-primary" onclick="saveOrgSettings()">Save Settings</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+              <button class="btn btn-primary" onclick="saveOrgSettings()">Save Settings</button>
+              <button class="btn btn-secondary" onclick="exportWorkspaceJson()">Export JSON (GDPR)</button>
+              <button class="btn btn-secondary" onclick="runRetentionPurge()">Purge Expired Data</button>
+            </div>
+            <div style="border-top:1px solid var(--border);padding-top:12px">
+              <div class="tiny muted mb-12">Danger Zone (Workspace Owner Only)</div>
+              <button class="btn btn-danger btn-sm" onclick="deleteWorkspacePrompt()">Delete Workspace Permanently</button>
+            </div>
           </div>
         </div>
         <h3 class="mt-24 mb-12">Available Plans</h3>
@@ -772,6 +830,6 @@ L5  Process completed with exit code 1.</div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

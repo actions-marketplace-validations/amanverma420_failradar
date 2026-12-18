@@ -1,0 +1,31 @@
+{{- if .Values.retentionCron.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name }}-retention-purge
+spec:
+  schedule: {{ .Values.retentionCron.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: retention-purge
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+              command: ["failradar", "purge-retention"]
+              env:
+                - name: FAILRADAR_ENV
+                  value: "{{ .Values.config.env }}"
+                - name: FAILRADAR_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.existingSecretName | default (printf "%s-failradar-secret" .Release.Name) }}
+                      key: secretKey
+                - name: FAILRADAR_DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.existingSecretName | default (printf "%s-failradar-secret" .Release.Name) }}
+                      key: databaseUrl
+{{- end }}

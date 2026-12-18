@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Security &amp; Architecture — FailRadar</title>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <script>(function(){if(localStorage.getItem("failradar_theme")==="dark")document.documentElement.setAttribute("data-theme","dark");})();</script>
+</head>
+<body>
+  <header class="top-nav">
+    <div class="nav-inner">
+      <a class="brand" href="/">
+        <svg class="brand-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" opacity="0.35"/><path d="M12 12L18 6"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg>
+        <span class="brand-name">FailRadar</span>
+      </a>
+      <div class="nav-actions">
+        <a class="btn btn-ghost" href="/">← Back to FailRadar</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="legal-doc">
+    <div class="legal-meta">Security &amp; Trust Architecture · Updated December 2026</div>
+    <h1>Security at FailRadar</h1>
+    <p>Engineering organizations trust FailRadar with CI/CD metadata and build log excerpts. Security and data minimization are built into the core open-source engine and multi-tenant control plane.</p>
+
+    <h2>1. Authentication &amp; Session Security</h2>
+    <ul>
+      <li><strong>Password Storage:</strong> Passwords are hashed using salted <code>scrypt</code> (N=16384, r=8, p=1) with constant-time comparison and dummy-hash mitigation against account enumeration.</li>
+      <li><strong>Revocable JWT Sessions:</strong> Access tokens carry strict <code>iss</code>, <code>aud</code>, <code>jti</code>, and server-verified <code>token_version</code> claims. Signing out or changing a password immediately revokes all prior tokens server-side.</li>
+      <li><strong>Hardened GitHub OAuth:</strong> OAuth callbacks issue a 60-second one-time opaque exchange code rather than placing JWTs in redirect URLs or browser history.</li>
+      <li><strong>Least-Privilege API Keys:</strong> Keys are stored solely as SHA-256 hashes. Standard CI ingest keys (<code>analyze,ingest,read</code>) are restricted to <code>service</code> role and cannot access billing, API key management, or workspace settings.</li>
+    </ul>
+
+    <h2>2. Webhook Integrity &amp; Zero-PAT GitHub App Auth</h2>
+    <ul>
+      <li><strong>Fail-Closed Verification:</strong> All inbound CI webhooks (GitHub HMAC-SHA256, GitLab, Jenkins) and billing webhooks (Dodo Payments Standard Webhooks, Stripe, Razorpay, Lemon Squeezy) reject unsigned or unconfigured requests.</li>
+      <li><strong>Replay Protection:</strong> Timestamped billing webhooks reject payloads older than 5 minutes.</li>
+      <li><strong>RS256 GitHub App Tokens:</strong> Hosted GitHub App integrations mint short-lived installation access tokens per event so organizations never need to share long-lived Personal Access Tokens.</li>
+    </ul>
+
+    <h2>3. Data Minimization &amp; Secret Scrubbing</h2>
+    <ul>
+      <li><strong>Automatic Secret Redaction:</strong> Before saving log excerpts or sending optional LLM fallback requests, FailRadar automatically scrubs GitHub tokens (<code>ghp_</code>, <code>github_pat_</code>), AWS keys (<code>AKIA</code>), payment keys, PyPI tokens, Bearer headers, and inline <code>password=</code>/<code>secret=</code>/<code>token=</code> strings.</li>
+      <li><strong>XXE, SSRF &amp; ReDoS Defenses:</strong> JUnit XML parsing blocks <code>DOCTYPE</code>/<code>ENTITY</code> declarations; outbound Slack/webhook URLs enforce <code>https://</code> and block loopback, RFC1918 private networks, and cloud metadata IPs (<code>169.254.169.254</code>) with redirects disabled; custom org regex rules block nested quantifiers.</li>
+      <li><strong>Strict HTTP Headers &amp; Rate Limiting:</strong> Enforces Content-Security-Policy, HSTS, <code>X-Frame-Options: DENY</code>, <code>X-Content-Type-Options: nosniff</code>, <code>Cache-Control: no-store</code> on auth routes, and sliding-window IP rate limiting.</li>
+    </ul>
+
+    <h2>4. Retention, GDPR Portability &amp; Self-Hosting</h2>
+    <ul>
+      <li><strong>Plan-Based Retention Purge:</strong> Workspaces can enforce retention cleanup (7 / 90 / 365 / 1095 days) via API or scheduled Kubernetes CronJob (<code>failradar purge-retention</code>).</li>
+      <li><strong>Self-Serve Export &amp; Deletion:</strong> Workspace admins can export all non-secret tenant data as JSON (<code>GET /api/v1/org/export</code>) and workspace owners can permanently cascade-delete their entire organization at any time.</li>
+      <li><strong>Self-Hosted VPC Deployment:</strong> Full Docker Compose and Kubernetes Helm Chart (<code>charts/failradar/</code>) are included for enterprises requiring data to stay strictly inside their own private cloud.</li>
+    </ul>
+
+    <h2>5. Vulnerability Disclosure</h2>
+    <p>Found a security issue? Please report it responsibly to <a href="mailto:amanv2225@gmail.com">amanv2225@gmail.com</a>. We acknowledge reports within 24 hours.</p>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span class="muted small">© 2026 FailRadar</span>
+      <div class="legal-links">
+        <a href="/security">Security</a>
+        <a href="/terms">Terms</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/refund">Refunds</a>
+        <a href="mailto:amanv2225@gmail.com">amanv2225@gmail.com</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

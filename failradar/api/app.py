@@ -15,6 +15,7 @@ from failradar import __version__
 from failradar.api.routes_analyze import router as analyze_router
 from failradar.api.routes_auth import router as auth_router
 from failradar.api.routes_management import router as management_router
+from failradar.api.routes_v2 import router as v2_router
 from failradar.api.routes_webhooks import router as webhooks_router
 from failradar.api.security_middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from failradar.config import get_settings
@@ -72,6 +73,7 @@ def create_app() -> FastAPI:
     app.include_router(analyze_router)
     app.include_router(webhooks_router)
     app.include_router(management_router)
+    app.include_router(v2_router)
 
     @app.get("/health", tags=["System"])
     def health():
@@ -95,6 +97,10 @@ def create_app() -> FastAPI:
         @app.get("/refund", include_in_schema=False)
         def serve_refund():
             return FileResponse(str(WEB_DIR / "refund.html"))
+
+        @app.get("/security", include_in_schema=False)
+        def serve_security():
+            return FileResponse(str(WEB_DIR / "security.html"))
 
     return app
 

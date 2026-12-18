@@ -205,6 +205,53 @@ class CustomRule(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class TestExecution(Base):
+    """Stores both PASS and FAIL individual test executions (from JUnit XML or CI pings) for true flaky-rate math."""
+
+    __tablename__ = "test_executions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("tex"))
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    repo_name: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    branch: Mapped[str] = mapped_column(String(120), default="main")
+    commit_sha: Mapped[str] = mapped_column(String(64), default="", index=True)
+    run_id: Mapped[str] = mapped_column(String(128), default="", index=True)
+    test_id: Mapped[str] = mapped_column(String(320), index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), index=True, nullable=False)  # passed | failed | error | skipped
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    error_message: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class OrgInvite(Base):
+    """Multi-user team invitation tokens (hashed at rest)."""
+
+    __tablename__ = "org_invites"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("inv"))
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    email: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(32), default="member", nullable=False)  # admin | member
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    invited_by_email: Mapped[str] = mapped_column(String(255), default="")
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GitHubInstallation(Base):
+    """Maps a hosted FailRadar GitHub App installation_id to a tenant Organization."""
+
+    __tablename__ = "github_installations"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("ghi"))
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    installation_id: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    account_login: Mapped[str] = mapped_column(String(160), default="")
+    account_type: Mapped[str] = mapped_column(String(48), default="Organization")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 

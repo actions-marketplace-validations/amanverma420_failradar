@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -13,6 +14,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from failradar.adapters.notifications import dispatch_alert_notification
+from failradar.api.metrics import record_analysis_metric
 from failradar.config import get_settings
 from failradar.core.analyzer import FailureAnalyzer
 from failradar.core.llm_fallback import enrich_unknown_with_llm
@@ -115,6 +117,7 @@ async def ingest_failure(
             raise PermissionError(err)
 
     # Load active org-specific custom rules (Team/Enterprise feature)
+    t0 = time.perf_counter()
     org_custom_rules = _load_org_custom_rules(db, org.id)
     analyzer = FailureAnalyzer(custom_rules=org_custom_rules) if org_custom_rules else _ANALYZER
 
@@ -124,6 +127,7 @@ async def ingest_failure(
     report = analyzer.analyze(raw_log, job_name=job_name, provider=provider, history=history)
     # Optional LLM fallback ONLY if deterministic rules returned 'unknown' and LLM env vars are set
     report = await enrich_unknown_with_llm(report, raw_log)
+    record_analysis_metric(report.category.value, report.retry_safe, (time.perf_counter() - t0) * 1000.0)
 
     # Ensure repository record exists (auto-register if under quota)
     repo = db.scalar(

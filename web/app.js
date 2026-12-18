@@ -99,6 +99,12 @@ async function init() {
   // Handle hardened one-time GitHub OAuth code exchange (?oauth_code=...)
   const urlParams = new URLSearchParams(window.location.search);
   const oauthCode = urlParams.get("oauth_code");
+  const inviteToken = urlParams.get("invite_token");
+  if (inviteToken) {
+    window.__pendingInviteToken = inviteToken;
+    window.history.replaceState({}, document.title, window.location.pathname);
+    openAcceptInviteModal(inviteToken);
+  }
   if (oauthCode) {
     window.history.replaceState({}, document.title, window.location.pathname);
     try {
@@ -456,8 +462,12 @@ function switchTab(tabName) {
 
   if (tabName === "overview") loadOverview();
   if (tabName === "failures") loadFailures();
-  if (tabName === "clusters") loadClusters();
+  if (tabName === "clusters") {
+    loadClusters();
+    loadFlakyIntelligence();
+  }
   if (tabName === "rules") loadCustomRules();
+  if (tabName === "team") loadTeam();
   if (tabName === "integrations") loadIntegrations();
   if (tabName === "apikeys") loadApiKeys();
   if (tabName === "billing") loadBilling();
@@ -1118,6 +1128,258 @@ async function loadAuditLogs() {
       </tr>`
     )
     .join("");
+}
+
+/* ==================== V2: JUNIT FLAKY INTELLIGENCE ==================== */
+async function loadFlakyIntelligence() {
+  try {
+    const data = await api("/api/v1/tests/flaky?days=30");
+    const badge = document.getElementById("junit-stats-badge");
+    if (badge) badge.textContent = `${data.total_executions_recorded} test runs · ${data.unique_tests_tracked} tests`;
+    const box = document.getElementById("flaky-junit-box");
+    if (!box) return;
+
+    const flaky = data.flaky_tests || [];
+    const regs = data.suspected_regressions || [];
+    if (!flaky.length && !regs.length) {
+      box.innerHTML =
+        '<div class="small muted">No JUnit XML pass/fail history yet. Upload a JUnit XML report above or run <code>failradar junit report.xml</code> in CI to measure exact flaky rates and pinpoint regression commits.</div>';
+      return;
+    }
+
+    let html = "";
+    if (flaky.length) {
+      html += '<div class="small strong">Statistically Flaky Tests</div>';
+      flaky.slice(0, 8).forEach((t) => {
+        html += `<div class="item-row">
+          <div>
+            <div class="mono small strong">${esc(t.test_id)}</div>
+            <div class="tiny muted">${esc(t.repo_name)} · ${t.passed_runs}/${t.total_runs} passed (${t.pass_rate_pct}%) · ${t.same_sha_flips} same-commit flip(s)</div>
+          </div>
+          <span class="badge badge-amber">${t.flakiness_rate_pct}% flaky</span>
+        </div>`;
+      });
+    }
+    if (regs.length) {
+      html += '<div class="small strong mt-12">Pinpointed Regressions</div>';
+      regs.slice(0, 6).forEach((r) => {
+        html += `<div class="item-row">
+          <div>
+            <div class="mono small strong">${esc(r.test_id)}</div>
+            <div class="tiny muted">${esc(r.repo_name)} · First failed on <code>${esc(r.first_failing_commit)}</code> (last passed: <code>${esc(r.last_passing_commit)}</code>)</div>
+          </div>
+          <span class="badge badge-rose">regression</span>
+        </div>`;
+      });
+    }
+    box.innerHTML = html;
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+function openJunitModal() {
+  document.getElementById("detail-title").textContent = "Ingest JUnit XML Test Report";
+  document.getElementById("detail-body").innerHTML = `
+    <div class="stack">
+      <div class="form-row">
+        <div class="field"><label>Repository</label><input id="junit-repo" class="input" placeholder="owner/repo" /></div>
+        <div class="field"><label>Commit SHA</label><input id="junit-sha" class="input mono" placeholder="a8f31c9" /></div>
+      </div>
+      <div class="field"><label>JUnit XML Content</label><textarea id="junit-xml" class="code-textarea" rows="10" placeholder="<testsuite name='pytest'>...</testsuite>"></textarea></div>
+      <button class="btn btn-primary" onclick="submitJunitXml()">Ingest JUnit Report</button>
+    </div>
+  `;
+  document.getElementById("detail-modal").classList.remove("hidden");
+}
+
+async function submitJunitXml() {
+  const repo_name = document.getElementById("junit-repo").value.trim();
+  const commit_sha = document.getElementById("junit-sha").value.trim();
+  const xml_content = document.getElementById("junit-xml").value.trim();
+  if (!repo_name || !xml_content) return toast("Provide repository name and JUnit XML content", "error");
+  try {
+    const res = await api("/api/v1/reports/junit", {
+      method: "POST",
+      body: JSON.stringify({ repo_name, commit_sha, xml_content }),
+    });
+    closeDetailModal();
+    toast(`Recorded ${res.total_tests} tests (${res.passed} passed, ${res.failed} failed)`, "success");
+    loadFlakyIntelligence();
+    loadClusters();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+/* ==================== V2: TEAM RBAC & INVITES ==================== */
+async function loadTeam() {
+  try {
+    const data = await api("/api/v1/team/members");
+    const mEl = document.getElementById("team-members-list");
+    mEl.innerHTML = (data.members || [])
+      .map(
+        (m) => `
+        <div class="item-row">
+          <div>
+            <div class="strong small">${esc(m.full_name)} <span class="badge badge-indigo">${esc(m.role)}</span></div>
+            <div class="tiny muted">${esc(m.email)} · Joined ${fmtDate(m.joined_at)}</div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <select class="input" style="width:auto;padding:4px 8px;font-size:0.78rem" onchange="changeMemberRole('${m.membership_id}', this.value)">
+              <option value="member" ${m.role === "member" ? "selected" : ""}>member</option>
+              <option value="admin" ${m.role === "admin" ? "selected" : ""}>admin</option>
+              <option value="owner" ${m.role === "owner" ? "selected" : ""}>owner</option>
+            </select>
+            <button class="btn btn-danger btn-sm" onclick="removeTeamMember('${m.membership_id}')">Remove</button>
+          </div>
+        </div>`
+      )
+      .join("");
+
+    const iEl = document.getElementById("pending-invites-list");
+    iEl.innerHTML = (data.pending_invites || []).length
+      ? data.pending_invites
+          .map(
+            (inv) => `
+          <div class="item-row">
+            <div>
+              <div class="small strong">${esc(inv.email)} <span class="badge badge-slate">${esc(inv.role)}</span></div>
+              <div class="tiny muted">Expires ${fmtDate(inv.expires_at)}</div>
+            </div>
+            <button class="btn btn-danger btn-sm" onclick="revokeInvite('${inv.id}')">Revoke</button>
+          </div>`
+          )
+          .join("")
+      : '<div class="small muted">No pending invitations.</div>';
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function createTeamInvite() {
+  const email = document.getElementById("invite-email").value.trim();
+  const role = document.getElementById("invite-role").value;
+  if (!email) return toast("Enter teammate email", "error");
+  try {
+    const res = await api("/api/v1/team/invites", { method: "POST", body: JSON.stringify({ email, role }) });
+    document.getElementById("invite-email").value = "";
+    const banner = document.getElementById("invite-link-banner");
+    banner.innerHTML = `<strong>Share this 7-day invite link (shown once):</strong><br/><code style="user-select:all">${esc(res.invite_url)}</code>`;
+    banner.classList.remove("hidden");
+    toast("Invitation link created", "success");
+    loadTeam();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function revokeInvite(id) {
+  try {
+    await api(`/api/v1/team/invites/${id}`, { method: "DELETE" });
+    toast("Invite revoked");
+    loadTeam();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function changeMemberRole(membershipId, role) {
+  try {
+    await api(`/api/v1/team/members/${membershipId}`, { method: "PATCH", body: JSON.stringify({ role }) });
+    toast(`Role updated to ${role}`, "success");
+    loadTeam();
+  } catch (e) {
+    toast(e.message, "error");
+    loadTeam();
+  }
+}
+
+async function removeTeamMember(membershipId) {
+  try {
+    await api(`/api/v1/team/members/${membershipId}`, { method: "DELETE" });
+    toast("Member removed");
+    loadTeam();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+function openAcceptInviteModal(token) {
+  document.getElementById("detail-title").textContent = "Accept FailRadar Workspace Invitation";
+  document.getElementById("detail-body").innerHTML = `
+    <div class="stack">
+      <p class="small muted">Complete your name and password (8+ chars, letter + number) to join the invited workspace.</p>
+      <div class="field"><label>Full Name</label><input id="acc-name" class="input" placeholder="Your name" /></div>
+      <div class="field"><label>Password (required if new account)</label><input id="acc-pass" class="input" type="password" placeholder="At least 8 chars, letter + number" /></div>
+      <button class="btn btn-primary" onclick="submitAcceptInvite('${esc(token)}')">Join Workspace</button>
+    </div>
+  `;
+  document.getElementById("detail-modal").classList.remove("hidden");
+}
+
+async function submitAcceptInvite(token) {
+  const full_name = document.getElementById("acc-name").value.trim();
+  const password = document.getElementById("acc-pass").value;
+  try {
+    const res = await api("/api/v1/auth/accept-invite", {
+      method: "POST",
+      body: JSON.stringify({ token, full_name, password }),
+    });
+    state.token = res.access_token;
+    localStorage.setItem("failradar_token", state.token);
+    closeDetailModal();
+    toast(`Joined ${res.organization.name}!`, "success");
+    await loadMeAndEnterApp();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+/* ==================== V2: GDPR EXPORT, RETENTION PURGE, DELETE ORG ==================== */
+async function exportWorkspaceJson() {
+  try {
+    const data = await api("/api/v1/org/export");
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `failradar-export-${state.me.organization.slug}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("Workspace JSON exported", "success");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function runRetentionPurge() {
+  try {
+    const res = await api("/api/v1/org/purge-retention", { method: "POST" });
+    toast(
+      `Purged ${res.failures_deleted} expired failure(s) & ${res.test_executions_deleted} test run(s) (>${res.retention_days}d)`,
+      "success"
+    );
+    refreshAllDashboard();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function deleteWorkspacePrompt() {
+  const slug = state.me?.organization?.slug || "";
+  const typed = window.prompt(`Type "${slug}" to permanently delete this workspace and all its data:`);
+  if (!typed) return;
+  try {
+    await api("/api/v1/org", { method: "DELETE", body: JSON.stringify({ confirm_slug: typed }) });
+    toast("Workspace deleted permanently");
+    state.token = null;
+    state.me = null;
+    localStorage.removeItem("failradar_token");
+    showLanding();
+  } catch (e) {
+    toast(e.message, "error");
+  }
 }
 
 document.addEventListener("DOMContentLoaded", init);

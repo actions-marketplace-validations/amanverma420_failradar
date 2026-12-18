@@ -24,11 +24,17 @@ class Settings(BaseSettings):
     # Database
     database_url: str = "sqlite:///./failradar.db"
 
-    # GitHub (App / PAT + OAuth Sign-In)
+    # GitHub (App / PAT + OAuth Sign-In + Hosted GitHub App RS256 Auth)
     github_token: str = ""
     github_webhook_secret: str = ""
     github_client_id: str = ""
     github_client_secret: str = ""
+    github_app_id: str = ""
+    github_app_private_key: str = ""  # Raw PEM or base64-encoded PEM
+    github_app_slug: str = "failradar"
+
+    # Prometheus /metrics optional bearer token protection
+    metrics_token: str = ""
 
     # Optional LLM Fallback (only invoked when deterministic rules return 'unknown')
     llm_provider: str = ""  # openai | anthropic | gemini | openai_compatible

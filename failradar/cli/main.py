@@ -191,5 +191,86 @@ def send_weekly_digest(days: int) -> None:
         db.close()
 
 
+@cli.command("junit")
+@click.argument("xml_file", type=click.Path(exists=True, dir_okay=False))
+@click.option("--repo", default="local/repository", help="Repository name (e.g. owner/repo).")
+@click.option("--branch", default="main", help="Git branch name.")
+@click.option("--sha", default="", help="Git commit SHA.")
+@click.option("--job", default="tests", help="CI job name.")
+@click.option("--api-url", envvar="FAILRADAR_API_URL", default="", help="FailRadar SaaS URL to upload report.")
+@click.option("--api-key", envvar="FAILRADAR_API_KEY", default="", help="FailRadar API key.")
+def junit_cmd(
+    xml_file: str,
+    repo: str,
+    branch: str,
+    sha: str,
+    job: str,
+    api_url: str,
+    api_key: str,
+) -> None:
+    """Parse a JUnit XML report locally or upload pass/fail results to FailRadar SaaS."""
+    from failradar.core.junit import parse_junit_xml
+
+    xml_content = Path(xml_file).read_text(encoding="utf-8", errors="replace")
+    if api_url and api_key:
+        resp = httpx.post(
+            api_url.rstrip("/") + "/api/v1/reports/junit",
+            headers={"X-API-Key": api_key},
+            json={
+                "xml_content": xml_content,
+                "repo_name": repo,
+                "branch": branch,
+                "commit_sha": sha,
+                "job_name": job,
+            },
+            timeout=25.0,
+        )
+        if resp.status_code >= 400:
+            raise click.ClickException(f"FailRadar JUnit API error ({resp.status_code}): {resp.text}")
+        data = resp.json()
+        click.echo(
+            f"Uploaded JUnit report: {data['total_tests']} tests "
+            f"({data['passed']} passed, {data['failed']} failed, {data['skipped']} skipped)"
+        )
+        return
+
+    cases = parse_junit_xml(xml_content)
+    passed = sum(1 for c in cases if c.status == "passed")
+    failed = sum(1 for c in cases if c.status in ("failed", "error"))
+    skipped = sum(1 for c in cases if c.status == "skipped")
+    click.echo(f"Parsed {len(cases)} test cases: {passed} passed, {failed} failed, {skipped} skipped")
+    for c in cases:
+        if c.status in ("failed", "error"):
+            click.echo(f"  FAILED {c.test_id} ({c.duration_seconds:.2f}s)")
+
+
+@cli.command("purge-retention")
+def purge_retention_cmd() -> None:
+    """Enforce subscription data retention windows across all organizations."""
+    from sqlalchemy import select
+
+    from failradar.saas.database import SessionLocal, init_db
+    from failradar.saas.models import Organization
+    from failradar.saas.v2_service import purge_org_expired_data
+
+    init_db()
+    db = SessionLocal()
+    try:
+        orgs = db.scalars(select(Organization)).all()
+        total_f = 0
+        total_t = 0
+        for org in orgs:
+            res = purge_org_expired_data(db, org)
+            total_f += res["failures_deleted"]
+            total_t += res["test_executions_deleted"]
+            click.echo(
+                f"[{org.slug}] retention={res['retention_days']}d -> "
+                f"deleted {res['failures_deleted']} failures, {res['test_executions_deleted']} test runs"
+            )
+        click.echo(f"Retention purge complete: {total_f} failures, {total_t} test executions removed.")
+    finally:
+        db.close()
+
+
 if __name__ == "__main__":
     cli()

@@ -10,6 +10,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from failradar.api.metrics import record_http_request
 from failradar.config import get_settings
 
 _RL_LOCK = threading.Lock()
@@ -79,6 +80,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
+        record_http_request(request.method, response.status_code)
         settings = get_settings()
         path = request.url.path
 

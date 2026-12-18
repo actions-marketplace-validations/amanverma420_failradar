@@ -1,0 +1,12 @@
+apiVersion: v2
+name: failradar
+description: Self-hosted enterprise Helm chart for FailRadar — Universal CI/CD Failure Intelligence & Auto-Triage
+type: application
+version: 2.0.0
+appVersion: "2.0.0"
+home: https://github.com/amanverma420/failradar
+keywords:
+  - ci-cd
+  - devops
+  - flaky-tests
+  - observability
