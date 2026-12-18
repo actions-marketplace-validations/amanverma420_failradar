@@ -45,7 +45,18 @@ async function api(path, options = {}) {
   const resp = await fetch(path, { ...options, headers });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(data.detail || `Request failed (${resp.status})`);
+    let message = `Request failed (${resp.status})`;
+    if (typeof data.detail === "string") {
+      message = data.detail;
+    } else if (Array.isArray(data.detail) && data.detail.length) {
+      message = data.detail
+        .map((err) => {
+          const field = Array.isArray(err.loc) ? err.loc[err.loc.length - 1] : "";
+          return field ? `${field}: ${err.msg}` : err.msg;
+        })
+        .join(" · ");
+    }
+    throw new Error(message);
   }
   return data;
 }
@@ -314,21 +325,39 @@ function setAuthMode(mode) {
   document.getElementById("auth-tab-login").classList.toggle("active", mode === "login");
   document.getElementById("auth-tab-register").classList.toggle("active", mode === "register");
   document.getElementById("auth-register-fields").classList.toggle("hidden", mode === "login");
+  document.getElementById("auth-password-hint")?.classList.toggle("hidden", mode === "login");
+  const pwInput = document.getElementById("auth-password");
+  if (pwInput) pwInput.minLength = mode === "register" ? 10 : 1;
+  const errBox = document.getElementById("auth-error");
+  if (errBox) {
+    errBox.textContent = "";
+    errBox.classList.add("hidden");
+  }
   document.getElementById("auth-modal-title").textContent =
-    mode === "login" ? "Sign In to FailRadar" : "Create Your Free FailRadar Workspace";
+    mode === "login" ? "Sign in to FailRadar" : "Create your free workspace";
   document.getElementById("auth-submit-btn").textContent =
-    mode === "login" ? "Sign In" : "Create Free Workspace";
+    mode === "login" ? "Sign In" : "Create Workspace";
 }
 
 async function submitAuth(e) {
   e.preventDefault();
+  const errBox = document.getElementById("auth-error");
+  if (errBox) {
+    errBox.textContent = "";
+    errBox.classList.add("hidden");
+  }
   const email = document.getElementById("auth-email").value.trim();
   const password = document.getElementById("auth-password").value;
   try {
     let data;
     if (state.authMode === "register") {
-      const full_name = document.getElementById("auth-name").value.trim() || "Engineering Lead";
-      const org_name = document.getElementById("auth-org").value.trim() || "My Engineering Org";
+      const full_name = document.getElementById("auth-name").value.trim();
+      const org_name = document.getElementById("auth-org").value.trim();
+      if (!full_name || full_name.length < 2) throw new Error("Enter your full name (at least 2 characters).");
+      if (!org_name || org_name.length < 2) throw new Error("Enter an organization name (at least 2 characters).");
+      if (password.length < 10 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+        throw new Error("Password must be at least 10 characters and include at least 1 letter and 1 number.");
+      }
       data = await api("/api/v1/auth/register", {
         method: "POST",
         body: JSON.stringify({ email, password, full_name, org_name }),
@@ -346,6 +375,10 @@ async function submitAuth(e) {
     closeAuthModal();
     await loadMeAndEnterApp();
   } catch (err) {
+    if (errBox) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+    }
     toast(err.message, "error");
   }
 }

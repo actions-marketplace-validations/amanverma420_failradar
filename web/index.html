@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
   <div id="toast-container"></div>
@@ -732,8 +732,10 @@ L5  Process completed with exit code 1.</div>
         </div>
         <div class="field">
           <label>Password</label>
-          <input id="auth-password" class="input" type="password" required minlength="6" placeholder="••••••••" />
+          <input id="auth-password" class="input" type="password" required minlength="6" placeholder="••••••••••" />
+          <span id="auth-password-hint" class="tiny muted hidden">Minimum 10 characters, including at least 1 letter and 1 number.</span>
         </div>
+        <div id="auth-error" class="tiny hidden" style="color:var(--terracotta);background:var(--terracotta-soft);border:1px solid #f4c7c3;padding:8px 10px;border-radius:4px;"></div>
         <button type="submit" id="auth-submit-btn" class="btn btn-primary btn-full">Sign In</button>
       </form>
       <div class="divider"><span>or</span></div>
@@ -754,6 +756,6 @@ L5  Process completed with exit code 1.</div>
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>
