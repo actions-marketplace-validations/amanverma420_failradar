@@ -243,7 +243,8 @@ async def create_checkout_session(org: Organization, target_tier: str, user_emai
         product_id = product_map.get(target_tier, "")
         if not product_id:
             raise RuntimeError(f"Missing FAILRADAR_DODO_PRODUCT_{target_tier.upper()} env var.")
-        dodo_base = "https://test.dodopayments.com" if settings.dodo_test_mode else "https://live.dodopayments.com"
+        is_test = settings.dodo_test_mode or settings.dodo_api_key.startswith("dodo_test_")
+        dodo_base = "https://test.dodopayments.com" if is_test else "https://live.dodopayments.com"
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(
                 f"{dodo_base}/checkouts",
