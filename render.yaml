@@ -2,7 +2,7 @@ services:
   - type: web
     name: failradar-saas
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /health
     envVars:
       - key: FAILRADAR_ENV
@@ -36,4 +36,4 @@ databases:
   - name: failradar-db
     databaseName: failradar
     user: failradar
-    plan: starter
+    plan: free
