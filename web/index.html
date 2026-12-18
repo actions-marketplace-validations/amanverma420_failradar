@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
   <script>
     (function(){
       var t = localStorage.getItem("failradar_theme");
@@ -53,17 +53,17 @@
 
     <section class="hero">
       <div class="hero-left">
-        <div class="hero-meta-line">GitHub Actions · GitLab CI · Jenkins · Python CLI</div>
+        <div class="hero-meta-line">GitHub Actions · GitLab CI · Jenkins · CircleCI · Azure DevOps · CLI</div>
         <h1>Your build failed.<br/>Read the root cause, <em>not the whole log.</em></h1>
         <p class="hero-sub">
-          FailRadar parses failed CI output deterministically, separates Docker rate limits,
-          OOM kills, and flaky tests from code errors, and posts a structured summary on your PR
+          FailRadar parses failed CI output deterministically, separates infrastructure failures,
+          OOM kills, and flaky tests from code errors, and attaches a structured triage summary to your PR
           indicating whether retrying is safe.
         </p>
 
         <div class="hero-cta">
           <button class="btn btn-primary btn-lg" onclick="openAuthModal('register')">Create free workspace</button>
-          <a class="btn btn-secondary btn-lg" href="#sandbox">Test with a log ↓</a>
+          <a class="btn btn-secondary btn-lg" href="#sandbox">Analyze a log ↓</a>
         </div>
 
         <div class="install-bar" onclick="navigator.clipboard.writeText('pip install failradar');toast('Copied: pip install failradar','success')">
@@ -78,44 +78,32 @@
         </div>
       </div>
 
-      <!-- Format Preview of PR Comment Output -->
+      <!-- Real CLI & GitHub Action Quickstart -->
       <div class="pr-preview">
         <div class="pr-top">
-          <span class="pr-repo">Example PR comment format</span>
-          <span class="pr-status-fail">✕ check failed</span>
-        </div>
-        <div class="pr-check-row">
-          <span class="mono"><strong>build-docker-image</strong></span>
-          <span class="badge badge-rose">exit 1</span>
+          <span class="pr-repo">Quick integration</span>
+          <span class="badge badge-slate">CLI &amp; CI</span>
         </div>
         <div class="pr-comment">
           <div class="pr-comment-head">
-            <span class="pr-bot-name">failradar <span class="pr-bot-tag">bot</span></span>
-            <span class="muted tiny">automated triage comment</span>
+            <span class="pr-bot-name">1. Analyze locally from any log file</span>
+            <span class="muted tiny mono">offline</span>
           </div>
-          <table class="pr-kv-table">
-            <tr>
-              <td>Root cause</td>
-              <td><strong>Docker Hub pull rate limit exceeded (429)</strong></td>
-            </tr>
-            <tr>
-              <td>Category</td>
-              <td><span class="badge badge-sky">infrastructure</span></td>
-            </tr>
-            <tr>
-              <td>Safe to retry?</td>
-              <td><span class="badge badge-emerald">yes — transient throttle</span></td>
-            </tr>
-            <tr>
-              <td>Fingerprint</td>
-              <td><span class="mono tiny">deterministic SHA-256 signature</span></td>
-            </tr>
-          </table>
-          <div class="pr-log-mini">L3  #4 ERROR: unexpected status code https://registry-1.docker.io/v2/...: 429
-<span class="pr-log-hl">L4  &gt;&gt;&gt; toomanyrequests: You have reached your pull rate limit.</span>
-L5  Process completed with exit code 1.</div>
+          <div class="pr-log-mini">$ pip install failradar
+$ failradar analyze build.log --format markdown
+$ failradar analyze build.log --strict-exit</div>
+          <div class="pr-comment-head" style="margin-top:14px">
+            <span class="pr-bot-name">2. Connect GitHub Actions</span>
+            <span class="muted tiny mono">.github/workflows/ci.yml</span>
+          </div>
+          <div class="pr-log-mini">- name: Triage CI failure
+  if: failure()
+  uses: amanverma420/failradar/action@main
+  with:
+    api-key: ${{ secrets.FAILRADAR_API_KEY }}
+    log-file: build.log</div>
           <div class="pr-action-note">
-            <strong>Next step:</strong> Authenticate CI runners with Docker Hub or mirror base images to ECR/GHCR, then re-run the affected stage.
+            <strong>Zero lock-in:</strong> Run completely offline via CLI or connect webhooks for GitHub Actions, GitLab CI, Jenkins, CircleCI, and Azure DevOps.
           </div>
         </div>
       </div>
@@ -150,9 +138,9 @@ L5  Process completed with exit code 1.</div>
     <!-- Interactive Public Sandbox -->
     <section id="sandbox" class="section">
       <div class="section-head">
-        <span class="eyebrow">Live sandbox · in-memory only</span>
-        <h2>Run the real parser on a CI log</h2>
-        <p>Click an example log or paste your own raw output from GitHub Actions, GitLab CI, Jenkins, pytest, Jest, or Terraform. Nothing submitted here is saved.</p>
+        <span class="eyebrow">Live parser · in-memory only</span>
+        <h2>Run the parser on your own CI log</h2>
+        <p>Paste raw build output from GitHub Actions, GitLab CI, Jenkins, CircleCI, Azure DevOps, pytest, Jest, or Terraform. Nothing submitted here is saved.</p>
       </div>
       <div class="sandbox-grid">
         <div class="card">
@@ -160,21 +148,23 @@ L5  Process completed with exit code 1.</div>
             <h3>Raw console log</h3>
             <span class="muted tiny mono">not persisted</span>
           </div>
-          <div id="sandbox-presets" class="preset-pills"></div>
           <textarea id="sandbox-log-input" class="code-textarea" rows="12" placeholder="Paste raw CI failure log here..."></textarea>
           <div class="sandbox-actions">
-            <input id="sandbox-job-name" class="input" value="ci-build" placeholder="Job name" style="max-width: 180px;" />
-            <button class="btn btn-pine" onclick="runPublicSandbox()">Run triage</button>
+            <input id="sandbox-job-name" class="input" placeholder="Job name (optional)" style="max-width: 190px;" />
+            <div style="display:flex;gap:8px">
+              <button class="btn btn-ghost" type="button" onclick="clearPublicSandbox()">Clear</button>
+              <button class="btn btn-pine" type="button" onclick="runPublicSandbox()">Run triage</button>
+            </div>
           </div>
         </div>
 
         <div class="card" id="sandbox-result-card">
           <div class="card-header">
             <h3>Diagnosis</h3>
-            <span id="sandbox-fp-badge" class="mono muted tiny">Ready</span>
+            <span id="sandbox-fp-badge" class="mono muted tiny">Waiting for input</span>
           </div>
           <div id="sandbox-result-body" class="empty-state">
-            Select an example log or paste your own build output and click <strong>Run triage</strong>.
+            Paste your CI build log on the left and click <strong>Run triage</strong>.
           </div>
         </div>
       </div>
@@ -272,7 +262,7 @@ L5  Process completed with exit code 1.</div>
             </svg>
             <span class="brand-name">FailRadar</span>
           </div>
-          <p class="tiny muted">Open-core CI/CD failure triage for GitHub Actions, GitLab CI, and Jenkins.</p>
+          <p class="tiny muted">Open-core CI/CD failure triage for GitHub Actions, GitLab CI, Jenkins, CircleCI, and Azure DevOps.</p>
           <span class="tiny muted">© 2026 FailRadar</span>
         </div>
 
@@ -348,7 +338,7 @@ L5  Process completed with exit code 1.</div>
             <span id="sidebar-quota-text" class="tiny mono">0 / 100</span>
           </div>
           <div class="progress-track">
-            <div id="sidebar-quota-bar" class="progress-fill" style="width: 4%"></div>
+            <div id="sidebar-quota-bar" class="progress-fill" style="width: 0%"></div>
           </div>
         </div>
         <div class="user-footer">
@@ -514,7 +504,6 @@ L5  Process completed with exit code 1.</div>
         <div class="sandbox-grid">
           <div class="card">
             <div class="card-header"><h3>Submit Build Failure Log</h3></div>
-            <div id="dash-presets" class="preset-pills"></div>
             <div class="form-row">
               <div class="field">
                 <label>Repository</label>
@@ -526,6 +515,8 @@ L5  Process completed with exit code 1.</div>
                   <option value="github_actions">GitHub Actions</option>
                   <option value="gitlab_ci">GitLab CI</option>
                   <option value="jenkins">Jenkins</option>
+                  <option value="circleci">CircleCI</option>
+                  <option value="azure_devops">Azure DevOps</option>
                   <option value="generic">Generic CI</option>
                 </select>
               </div>
@@ -533,11 +524,11 @@ L5  Process completed with exit code 1.</div>
             <div class="form-row">
               <div class="field">
                 <label>Job Name</label>
-                <input id="ingest-job" class="input" placeholder="e.g. test, build-docker" />
+                <input id="ingest-job" class="input" placeholder="Job name" />
               </div>
               <div class="field">
                 <label>Branch</label>
-                <input id="ingest-branch" class="input" value="main" />
+                <input id="ingest-branch" class="input" placeholder="Branch name (default: main)" />
               </div>
             </div>
             <div class="field">
@@ -567,11 +558,11 @@ L5  Process completed with exit code 1.</div>
             <div class="card-header"><h3>Create Custom Classifier Rule</h3></div>
             <div class="field">
               <label>Rule Name</label>
-              <input id="rule-name" class="input" placeholder="e.g. Internal Artifactory Timeout" />
+              <input id="rule-name" class="input" placeholder="Rule name" />
             </div>
             <div class="field">
               <label>Regex Pattern (case-insensitive)</label>
-              <input id="rule-pattern" class="input mono" placeholder="artifactory\.internal.*(?:503|timeout)" />
+              <input id="rule-pattern" class="input mono" placeholder="Regular expression pattern" />
             </div>
             <div class="form-row">
               <div class="field">
@@ -587,16 +578,16 @@ L5  Process completed with exit code 1.</div>
               </div>
               <div class="field">
                 <label>Owner Team</label>
-                <input id="rule-owner" class="input" value="Platform / SRE" />
+                <input id="rule-owner" class="input" placeholder="Owner team" />
               </div>
             </div>
             <div class="field">
               <label>Root Cause Headline</label>
-              <input id="rule-root-cause" class="input" placeholder="Internal Artifactory proxy timed out" />
+              <input id="rule-root-cause" class="input" placeholder="Root cause summary" />
             </div>
             <div class="field">
               <label>Recommended Fix / Runbook Step</label>
-              <input id="rule-action" class="input" placeholder="Retry job or check internal registry status." />
+              <input id="rule-action" class="input" placeholder="Recommended remediation step" />
             </div>
             <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;margin-bottom:14px;cursor:pointer">
               <input id="rule-retry-safe" type="checkbox" checked /> Safe to retry automatically?
@@ -624,7 +615,7 @@ L5  Process completed with exit code 1.</div>
             <div class="form-row">
               <div class="field">
                 <label>Work Email</label>
-                <input id="invite-email" class="input" type="email" placeholder="teammate@company.com" />
+                <input id="invite-email" class="input" type="email" placeholder="Work email address" />
               </div>
               <div class="field">
                 <label>Role</label>
@@ -693,14 +684,14 @@ L5  Process completed with exit code 1.</div>
             <div class="card-header"><h3>Slack &amp; Webhook Alert Rules</h3></div>
             <div class="stack">
               <div class="form-row">
-                <input id="alert-name" class="input" placeholder="e.g. #ci-alerts" />
+                <input id="alert-name" class="input" placeholder="Alert rule name" />
                 <select id="alert-channel" class="input" style="max-width:130px">
                   <option value="slack">Slack</option>
                   <option value="webhook">Webhook</option>
                 </select>
               </div>
               <div class="inline-form">
-                <input id="alert-url" class="input" placeholder="https://hooks.slack.com/services/..." />
+                <input id="alert-url" class="input" placeholder="HTTPS webhook URL" />
                 <button class="btn btn-primary" onclick="addAlertRule()">Add Rule</button>
               </div>
             </div>
@@ -719,7 +710,7 @@ L5  Process completed with exit code 1.</div>
         </div>
         <div class="card">
           <div class="inline-form">
-            <input id="new-key-name" class="input" placeholder="Key label (e.g. GitHub Actions CI Key)" />
+            <input id="new-key-name" class="input" placeholder="API key label" />
             <button class="btn btn-primary" onclick="createApiKey()">Generate API Key</button>
           </div>
           <div id="new-key-banner" class="alert-banner hidden mt-12"></div>
@@ -805,7 +796,7 @@ L5  Process completed with exit code 1.</div>
         </div>
         <div class="field">
           <label>Work Email</label>
-          <input id="auth-email" class="input" type="email" required placeholder="you@company.com" />
+          <input id="auth-email" class="input" type="email" required placeholder="Work email" />
         </div>
         <div class="field">
           <label>Password</label>
@@ -833,6 +824,6 @@ L5  Process completed with exit code 1.</div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>

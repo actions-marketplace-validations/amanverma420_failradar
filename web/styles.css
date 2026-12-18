@@ -463,24 +463,6 @@ code, .mono { font-family: var(--mono); }
 
 /* ==================== SANDBOX ==================== */
 .sandbox-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-.preset-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-.preset-pill {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  color: var(--ink-body);
-  border-radius: 4px;
-  padding: 4px 9px;
-  font-size: 0.77rem;
-  cursor: pointer;
-  font-family: var(--sans);
-}
-.preset-pill:hover { border-color: var(--ink); color: var(--ink); }
-.preset-pill.active {
-  border-color: var(--pine);
-  background: var(--pine-soft);
-  color: var(--pine);
-  font-weight: 600;
-}
 .input {
   width: 100%;
   background: var(--bg-input);

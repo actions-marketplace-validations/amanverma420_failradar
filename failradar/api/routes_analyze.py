@@ -14,7 +14,6 @@ from failradar.core.analyzer import analyze_log
 from failradar.saas.database import get_db
 from failradar.saas.models import BuildFailure, FailureCluster
 from failradar.saas.security import validate_outbound_webhook_url
-from failradar.saas.seed import SAMPLE_LOGS
 from failradar.saas.service import (
     build_executive_roi_report,
     compute_org_analytics,
@@ -77,23 +76,6 @@ class FeedbackRequest(BaseModel):
         pattern="^(|infrastructure|flaky_test|dependency|configuration|code_defect|security|unknown)$",
     )
     note: str = Field(default="", max_length=500)
-
-
-@router.get("/public/samples")
-def list_public_samples():
-    """Example CI failure logs for testing the public in-memory parser."""
-    return {
-        "samples": [
-            {
-                "id": k,
-                "title": v["title"],
-                "provider": v["provider"],
-                "job": v["job"],
-                "log": v["log"],
-            }
-            for k, v in SAMPLE_LOGS.items()
-        ]
-    }
 
 
 @router.post("/public/analyze")

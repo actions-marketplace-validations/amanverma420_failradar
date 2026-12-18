@@ -3,7 +3,6 @@
 const state = {
   token: localStorage.getItem("failradar_token") || null,
   me: null,
-  samples: [],
   plans: [],
   providers: { github_oauth_enabled: false, llm_fallback_enabled: false, llm_provider: null, stripe_live: false },
   authMode: "login",
@@ -120,7 +119,7 @@ async function init() {
     }
   }
 
-  await Promise.all([loadPublicSamples(), loadPublicPlans(), loadAuthProviders()]);
+  await Promise.all([loadPublicPlans(), loadAuthProviders()]);
   if (state.token) {
     try {
       await loadMeAndEnterApp();
@@ -194,47 +193,13 @@ function showApp() {
   document.getElementById("app-view").classList.remove("hidden");
 }
 
-/* ==================== PUBLIC SANDBOX & ROI ==================== */
-async function loadPublicSamples() {
-  try {
-    const data = await api("/api/v1/public/samples");
-    state.samples = data.samples || [];
-    renderPresetButtons("sandbox-presets", (s) => {
-      document.getElementById("sandbox-log-input").value = s.log;
-      document.getElementById("sandbox-job-name").value = s.job;
-      runPublicSandbox();
-    });
-    renderPresetButtons("dash-presets", (s) => {
-      document.getElementById("ingest-provider").value = s.provider;
-      document.getElementById("ingest-job").value = s.job;
-      document.getElementById("ingest-log").value = s.log;
-    });
-    if (state.samples.length > 0) {
-      document.getElementById("sandbox-log-input").value = state.samples[0].log;
-      document.getElementById("sandbox-job-name").value = state.samples[0].job;
-      runPublicSandbox();
-    }
-  } catch (e) {
-    console.error(e);
-  }
-}
-
-function renderPresetButtons(containerId, onPick) {
-  const el = document.getElementById(containerId);
-  if (!el) return;
-  el.innerHTML = "";
-  state.samples.slice(0, 6).forEach((s, idx) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "preset-pill" + (idx === 0 ? " active" : "");
-    btn.textContent = s.title;
-    btn.onclick = () => {
-      el.querySelectorAll(".preset-pill").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      onPick(s);
-    };
-    el.appendChild(btn);
-  });
+/* ==================== PUBLIC LOG PARSER ==================== */
+function clearPublicSandbox() {
+  document.getElementById("sandbox-log-input").value = "";
+  document.getElementById("sandbox-job-name").value = "";
+  document.getElementById("sandbox-fp-badge").textContent = "Waiting for input";
+  document.getElementById("sandbox-result-body").innerHTML =
+    '<div class="empty-state">Paste your CI build log on the left and click <strong>Run triage</strong>.</div>';
 }
 
 async function runPublicSandbox() {
@@ -452,7 +417,7 @@ function renderSidebar() {
 
   const limitTxt = usage.monthly_analyses_limit < 0 ? "Unlimited" : usage.monthly_analyses_limit.toLocaleString();
   document.getElementById("sidebar-quota-text").textContent = `${usage.monthly_analyses_used} / ${limitTxt}`;
-  document.getElementById("sidebar-quota-bar").style.width = `${Math.max(4, usage.usage_percent)}%`;
+  document.getElementById("sidebar-quota-bar").style.width = `${Math.min(100, Math.max(0, usage.usage_percent || 0))}%`;
 }
 
 function switchTab(tabName) {
@@ -905,7 +870,7 @@ async function loadIntegrations() {
   document.getElementById("gha-snippet").textContent = `# Add to .github/workflows/ci.yml
 - name: Triage CI Failure with FailRadar
   if: failure()
-  uses: ./action
+  uses: amanverma420/failradar/action@main
   with:
     api-url: ${origin}
     api-key: \${{ secrets.FAILRADAR_API_KEY }}
@@ -1194,10 +1159,10 @@ function openJunitModal() {
   document.getElementById("detail-body").innerHTML = `
     <div class="stack">
       <div class="form-row">
-        <div class="field"><label>Repository</label><input id="junit-repo" class="input" placeholder="owner/repo" /></div>
-        <div class="field"><label>Commit SHA</label><input id="junit-sha" class="input mono" placeholder="a8f31c9" /></div>
+        <div class="field"><label>Repository</label><input id="junit-repo" class="input" placeholder="owner/repository" /></div>
+        <div class="field"><label>Commit SHA</label><input id="junit-sha" class="input mono" placeholder="Commit SHA (optional)" /></div>
       </div>
-      <div class="field"><label>JUnit XML Content</label><textarea id="junit-xml" class="code-textarea" rows="10" placeholder="<testsuite name='pytest'>...</testsuite>"></textarea></div>
+      <div class="field"><label>JUnit XML Content</label><textarea id="junit-xml" class="code-textarea" rows="10" placeholder="Paste JUnit XML report content..."></textarea></div>
       <button class="btn btn-primary" onclick="submitJunitXml()">Ingest JUnit Report</button>
     </div>
   `;
