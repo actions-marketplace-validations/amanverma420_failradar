@@ -297,26 +297,28 @@ function renderPricingGrid(containerId, isBillingView) {
     .map((p) => {
       const isCurrent = isBillingView && activeTier === p.tier;
       const featured = p.tier === "pro" ? " featured" : "";
+      const wide = p.tier === "enterprise" ? " enterprise-wide" : "";
       const priceLabel = p.monthly_price_usd === 0 ? "$0" : `$${p.monthly_price_usd}`;
+      const btnStyle = p.tier === "pro" ? "btn-pine" : p.tier === "team" ? "btn-primary" : "btn-secondary";
       const btn = isBillingView
         ? isCurrent
-          ? `<button class="btn btn-secondary btn-full" disabled>Current Plan</button>`
-          : `<button class="btn ${p.tier === "pro" || p.tier === "team" ? "btn-primary" : "btn-secondary"} btn-full" onclick="upgradePlan('${p.tier}')">Switch to ${esc(p.name)}</button>`
-        : `<button class="btn ${p.tier === "pro" ? "btn-primary" : "btn-secondary"} btn-full" onclick="openAuthModal('register')">${p.monthly_price_usd === 0 ? "Start Free" : "Start 14-Day Trial"}</button>`;
+          ? `<button class="btn btn-secondary ${wide ? "" : "btn-full"}" disabled>Current Plan</button>`
+          : `<button class="btn ${btnStyle} ${wide ? "" : "btn-full"}" onclick="upgradePlan('${p.tier}')">Switch to ${esc(p.name)}</button>`
+        : `<button class="btn ${btnStyle} ${wide ? "" : "btn-full"}" onclick="openAuthModal('register')">${p.monthly_price_usd === 0 ? "Start free" : `Choose ${esc(p.name)}`}</button>`;
 
       return `
-        <div class="plan-card${featured}">
+        <div class="plan-card${featured}${wide}">
           <div>
-            <div style="display:flex;justify-content:space-between;align-items:center">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
               <strong>${esc(p.name)}</strong>
-              ${p.tier === "pro" ? '<span class="badge badge-indigo">Most Popular</span>' : ""}
+              ${p.tier === "pro" ? '<span class="badge badge-indigo">Recommended</span>' : ""}
             </div>
             <div class="plan-price">${priceLabel} <span>/ month</span></div>
             <ul class="plan-features">
               ${p.highlights.map((h) => `<li>${esc(h)}</li>`).join("")}
             </ul>
           </div>
-          ${btn}
+          <div style="${wide ? "min-width:190px" : ""}">${btn}</div>
         </div>
       `;
     })
@@ -479,13 +481,13 @@ function renderTrendChart(days) {
       const label = d.date.slice(5);
       return `
         <g transform="translate(${x},0)">
-          <rect x="0" y="${145 - hTotal}" width="16" height="${hTotal}" rx="3" fill="#e4e4e7" opacity="0.88">
+          <rect x="0" y="${145 - hTotal}" width="16" height="${hTotal}" rx="2" fill="#161614" opacity="0.86">
             <title>${d.date}: ${d.total} total failures</title>
           </rect>
-          <rect x="18" y="${145 - hRetry}" width="10" height="${hRetry}" rx="2" fill="#22c55e" opacity="0.9">
+          <rect x="18" y="${145 - hRetry}" width="10" height="${hRetry}" rx="2" fill="#115e4b" opacity="0.92">
             <title>${d.date}: ${d.retry_safe} retry-safe</title>
           </rect>
-          <text x="12" y="164" text-anchor="middle" fill="#71717a" font-size="9">${label}</text>
+          <text x="12" y="164" text-anchor="middle" fill="#69675f" font-size="9">${label}</text>
         </g>
       `;
     })
@@ -503,13 +505,13 @@ function renderCategoryBars(byCat, total) {
     return;
   }
   const colors = {
-    infrastructure: "#38bdf8",
-    flaky_test: "#f59e0b",
-    code_defect: "#f43f5e",
-    dependency: "#a78bfa",
-    configuration: "#818cf8",
-    security: "#fb7185",
-    unknown: "#94a3b8",
+    infrastructure: "#1d4ed8",
+    flaky_test: "#9a5b00",
+    code_defect: "#b42318",
+    dependency: "#6d28d9",
+    configuration: "#115e4b",
+    security: "#991b1b",
+    unknown: "#69675f",
   };
   el.innerHTML = entries
     .map(([cat, count]) => {

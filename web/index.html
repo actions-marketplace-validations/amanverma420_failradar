@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FailRadar — CI/CD Failure Triage &amp; Flaky Test Intelligence</title>
+  <title>FailRadar — Read why CI failed, not 5,000 lines of logs</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -23,95 +23,115 @@
             <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
           </svg>
           <span class="brand-name">FailRadar</span>
-          <span class="nav-tag">Apache-2.0</span>
+          <span class="nav-tag">open-core</span>
         </div>
         <nav class="nav-links">
-          <a href="#sandbox">Sandbox</a>
-          <a href="#roi">Calculator</a>
+          <a href="#sandbox">Try a log</a>
+          <a href="#roi">Time saved</a>
           <a href="#pricing">Pricing</a>
           <a href="/docs" target="_blank">API</a>
           <a href="https://github.com/amanverma420/failradar" target="_blank">GitHub</a>
         </nav>
         <div class="nav-actions">
           <button class="btn btn-ghost" onclick="openAuthModal('login')">Log in</button>
-          <button class="btn btn-primary" onclick="openAuthModal('register')">Get started</button>
+          <button class="btn btn-primary" onclick="openAuthModal('register')">Connect a repo</button>
         </div>
       </div>
     </header>
 
     <section class="hero">
-      <div>
-        <div class="hero-kicker">
-          <span class="kicker-dot"></span>
-          GitHub Actions · GitLab CI · Jenkins
-        </div>
-        <h1>Stop digging through 5,000-line CI logs.</h1>
+      <div class="hero-left">
+        <div class="hero-meta-line">Works with GitHub Actions, GitLab CI, and Jenkins</div>
+        <h1>Your build failed.<br/>Don't spend 30 minutes <em>reading the log.</em></h1>
         <p class="hero-sub">
-          FailRadar fingerprints failed builds in under 50ms, tells you whether it's an
-          <strong>infra outage, flaky test, or actual code bug</strong>, and comments on the PR
-          whether retrying is safe.
+          FailRadar parses failed CI output in under 50ms, separates Docker rate limits,
+          OOM kills, and flaky tests from real regressions, and comments right on the PR
+          whether it's safe to retry.
         </p>
 
-        <div class="install-bar" onclick="navigator.clipboard.writeText('pip install failradar');toast('Copied: pip install failradar','success')">
-          <span><span class="install-prompt">$</span> pip install failradar</span>
-          <span class="install-copy">Copy</span>
-        </div>
-
         <div class="hero-cta">
-          <button class="btn btn-primary btn-lg" onclick="loginDemo()">Explore live demo</button>
-          <button class="btn btn-secondary btn-lg" onclick="openAuthModal('register')">Create free workspace</button>
+          <button class="btn btn-primary btn-lg" onclick="openAuthModal('register')">Create free workspace</button>
+          <button class="btn btn-secondary btn-lg" onclick="loginDemo()">Open live demo</button>
           <a class="btn btn-ghost btn-lg" href="#sandbox">Paste a log ↓</a>
         </div>
 
+        <div class="install-bar" onclick="navigator.clipboard.writeText('pip install failradar');toast('Copied: pip install failradar','success')">
+          <span><span class="install-prompt">$</span> pip install failradar</span>
+          <span class="install-copy">Copy CLI</span>
+        </div>
+
         <div class="hero-footnote">
-          <span>Runs offline via CLI</span>
+          <span>Apache-2.0 CLI &amp; GitHub Action</span>
           <span>·</span>
-          <span>No LLM cost per build</span>
-          <span>·</span>
-          <span>Self-host or hosted SaaS</span>
+          <span>Deterministic rules (no per-build LLM fees)</span>
         </div>
       </div>
 
-      <div class="term-window">
-        <div class="term-header">
-          <div class="term-dots"><span></span><span></span><span></span></div>
-          <span>failradar analyze build.log --job docker-build</span>
+      <!-- Authentic GitHub Pull Request Triage Preview -->
+      <div class="pr-preview">
+        <div class="pr-top">
+          <span class="pr-repo">acme/payments-api · PR #455</span>
+          <span class="pr-status-fail">✕ 1 check failed</span>
         </div>
-        <div class="term-body"><span class="t-dim">────────────────────────────────────────────────────────</span>
-<span class="t-cmd">FailRadar Triage :: docker-build</span>
-<span class="t-dim">────────────────────────────────────────────────────────</span>
-<span class="t-key">Classification :</span> <span class="t-warn">INFRASTRUCTURE / docker_registry_rate_limit</span> (97%)
-<span class="t-key">Root Cause     :</span> Docker Hub pull rate limit exceeded (429)
-<span class="t-key">Retry Safe?    :</span> <span class="t-ok">YES — transient registry throttle</span>
-<span class="t-key">Owner Team     :</span> Platform / SRE
-<span class="t-key">Fingerprint    :</span> fp_9c4e18b2a7d04f12  <span class="t-dim">(seen 4x in 10d)</span>
-
-<span class="t-key">Evidence:</span>
-  <span class="t-err">&gt;&gt;&gt; L4: ##[error]toomanyrequests: You have reached your pull rate limit</span>
-      L5: Process completed with exit code 1
-
-<span class="t-key">Next Steps:</span>
-  1. Authenticate runners with Docker Hub or mirror to ECR/GHCR.
-  2. Safe to re-run affected stage once credentials apply.</div>
+        <div class="pr-check-row">
+          <span class="mono"><strong>ci / build-docker-image</strong> <span class="muted">failed in 3m 48s</span></span>
+          <span class="badge badge-rose">exit 1</span>
+        </div>
+        <div class="pr-comment">
+          <div class="pr-comment-head">
+            <span class="pr-bot-name">failradar <span class="pr-bot-tag">bot</span></span>
+            <span class="muted tiny">commented 2s after failure</span>
+          </div>
+          <table class="pr-kv-table">
+            <tr>
+              <td>Root cause</td>
+              <td><strong>Docker Hub pull rate limit exceeded (429)</strong></td>
+            </tr>
+            <tr>
+              <td>Category</td>
+              <td><span class="badge badge-sky">infrastructure</span> <span class="mono tiny muted">97% confidence</span></td>
+            </tr>
+            <tr>
+              <td>Safe to retry?</td>
+              <td><span class="badge badge-emerald">yes — safe to retry</span></td>
+            </tr>
+            <tr>
+              <td>Seen before</td>
+              <td><strong>4 times</strong> in last 10 days (<span class="mono tiny">fp_9c4e18b2</span>)</td>
+            </tr>
+          </table>
+          <div class="pr-log-mini">L3  #4 ERROR: unexpected status code https://registry-1.docker.io/v2/...: 429
+<span class="pr-log-hl">L4  &gt;&gt;&gt; toomanyrequests: You have reached your pull rate limit.</span>
+L5  Process completed with exit code 1.</div>
+          <div class="pr-action-note">
+            <strong>Suggested fix:</strong> Re-run this stage safely. Authenticate CI runners with Docker Hub or mirror base images to ECR/GHCR to stop repeat failures.
+          </div>
+        </div>
       </div>
     </section>
 
-    <div class="strip-section">
-      <div class="strip-grid">
-        <div class="strip-item">
-          <span class="strip-num">01 / DETERMINISTIC ENGINE</span>
-          <h3>30+ battle-tested CI failure rules</h3>
-          <p>Catches Docker 429s, OOMKilled (exit 137), Playwright timeouts, Postgres races, npm/pip lock mismatches, Terraform locks, and real compiler errors without burning LLM tokens.</p>
+    <!-- Before vs After Workflow Strip -->
+    <div class="workflow-band">
+      <div class="workflow-inner">
+        <div class="workflow-col">
+          <span class="wf-label" style="color:var(--terracotta)">Without FailRadar</span>
+          <h3>Every red build turns into a 25-minute log hunt</h3>
+          <ul class="wf-steps">
+            <li><span class="wf-time">00:00</span><span>PR check turns red; developer drops what they're building.</span></li>
+            <li><span class="wf-time">06:00</span><span>Opens 4,800-line Actions log, scrolls past Docker/pip output.</span></li>
+            <li><span class="wf-time">17:00</span><span>Asks in Slack if anyone else is seeing Postgres timeouts today.</span></li>
+            <li><span class="wf-time">25:00</span><span>Clicks Re-run hoping it was flaky. Nobody tracks the root cause.</span></li>
+          </ul>
         </div>
-        <div class="strip-item">
-          <span class="strip-num">02 / CROSS-REPO CLUSTERING</span>
-          <h3>Same root cause, one fingerprint</h3>
-          <p>Scrubs ANSI codes, timestamps, UUIDs, IPs, and commit hashes so identical failures collapse into one cluster with flakiness scores and 1-click quarantine tickets.</p>
-        </div>
-        <div class="strip-item">
-          <span class="strip-num">03 / WORKFLOW NATIVE</span>
-          <h3>PR comments, Slack &amp; auto safe-retry</h3>
-          <p>Drop our 5-line GitHub Action or 1-click GitHub App into existing repos. Keep your CI provider—FailRadar just removes the manual triage work.</p>
+        <div class="workflow-col">
+          <span class="wf-label" style="color:var(--pine)">With FailRadar</span>
+          <h3>Instant diagnosis on the PR, tracked across every repo</h3>
+          <ul class="wf-steps">
+            <li><span class="wf-time">00:00</span><span>Build fails; FailRadar ingests the log via Action or webhook.</span></li>
+            <li><span class="wf-time">00:01</span><span>Normalizes noisy timestamps/IPs and fingerprints the exact error.</span></li>
+            <li><span class="wf-time">00:02</span><span>Posts root cause, owner team &amp; retry safety right on the PR.</span></li>
+            <li><span class="wf-time">Weekly</span><span>Rolls up flaky tests, quarantine tickets, and hours saved.</span></li>
+          </ul>
         </div>
       </div>
     </div>
@@ -119,31 +139,31 @@
     <!-- Interactive Public Sandbox -->
     <section id="sandbox" class="section">
       <div class="section-head">
-        <span class="eyebrow">01 / LIVE SANDBOX</span>
-        <h2>Test it on a real CI log</h2>
-        <p>Pick a sample failure or paste raw output from GitHub Actions, GitLab CI, Jenkins, pytest, or Jest. Nothing pasted here is stored.</p>
+        <span class="eyebrow">Live sandbox · nothing stored</span>
+        <h2>Paste a broken build log and see what FailRadar outputs</h2>
+        <p>Click one of our real failure examples or paste raw output from GitHub Actions, GitLab CI, Jenkins, pytest, Jest, or Terraform.</p>
       </div>
       <div class="sandbox-grid">
         <div class="card">
           <div class="card-header">
-            <h3>Raw console log</h3>
-            <span class="muted tiny mono">in-memory · &lt;50ms</span>
+            <h3>Build log input</h3>
+            <span class="muted tiny mono">runs in-memory</span>
           </div>
           <div id="sandbox-presets" class="preset-pills"></div>
           <textarea id="sandbox-log-input" class="code-textarea" rows="12" placeholder="Paste raw CI failure log here..."></textarea>
           <div class="sandbox-actions">
             <input id="sandbox-job-name" class="input" value="ci-build" placeholder="Job name" style="max-width: 180px;" />
-            <button class="btn btn-primary" onclick="runPublicSandbox()">Analyze log</button>
+            <button class="btn btn-pine" onclick="runPublicSandbox()">Run triage</button>
           </div>
         </div>
 
         <div class="card" id="sandbox-result-card">
           <div class="card-header">
-            <h3>Triage output</h3>
-            <span id="sandbox-fp-badge" class="mono muted small">Ready</span>
+            <h3>Diagnosis</h3>
+            <span id="sandbox-fp-badge" class="mono muted tiny">Ready</span>
           </div>
           <div id="sandbox-result-body" class="empty-state">
-            Choose a sample log or paste your own build output and click <strong>Analyze log</strong>.
+            Select a sample log or paste your own build output and click <strong>Run triage</strong>.
           </div>
         </div>
       </div>
@@ -152,14 +172,14 @@
     <!-- ROI Calculator -->
     <section id="roi" class="section">
       <div class="section-head">
-        <span class="eyebrow">02 / TIME &amp; COST ESTIMATE</span>
-        <h2>How much time is your team losing to red builds?</h2>
-        <p>Adjust for your team size to estimate developer hours spent investigating non-code CI failures each month.</p>
+        <span class="eyebrow">Back-of-the-envelope math</span>
+        <h2>Estimate what noisy CI costs your engineering team</h2>
+        <p>Move the sliders to match your team size and weekly failure volume.</p>
       </div>
       <div class="card roi-card">
         <div class="roi-controls">
           <div class="slider-group">
-            <div class="slider-label"><span>Engineers shipping code</span><strong id="roi-devs-val">25</strong></div>
+            <div class="slider-label"><span>Engineers pushing code</span><strong id="roi-devs-val">25</strong></div>
             <input type="range" id="roi-devs" min="3" max="500" value="25" oninput="updateRoiCalc()" />
           </div>
           <div class="slider-group">
@@ -173,7 +193,7 @@
         </div>
         <div class="roi-outputs">
           <div class="roi-stat">
-            <span class="muted small">Estimated triage time reclaimed / month</span>
+            <span class="muted small">Estimated engineering time reclaimed / month</span>
             <strong id="roi-hours-saved" class="accent-emerald">117 hrs</strong>
           </div>
           <div class="roi-stat">
@@ -181,7 +201,7 @@
             <strong id="roi-usd-saved">$11,115 / mo</strong>
           </div>
           <div class="roi-stat">
-            <span class="muted small">Suggested plan</span>
+            <span class="muted small">Recommended tier</span>
             <strong id="roi-plan-rec" class="accent-amber">Pro ($49/mo) · 227x ROI</strong>
           </div>
         </div>
@@ -191,16 +211,16 @@
     <!-- Pricing -->
     <section id="pricing" class="section">
       <div class="section-head">
-        <span class="eyebrow">03 / PRICING</span>
-        <h2>Free for open source and solo devs. Simple team tiers.</h2>
-        <p>14-day money-back guarantee on all paid plans. Cancel anytime in one click.</p>
+        <span class="eyebrow">Simple pricing</span>
+        <h2>Free for solo devs and open source. Flat team pricing.</h2>
+        <p>No per-seat tax. 14-day money-back guarantee on all paid subscriptions; cancel anytime.</p>
       </div>
       <div id="landing-pricing-grid" class="pricing-grid"></div>
     </section>
 
     <footer class="footer">
       <div class="footer-inner">
-        <div class="stack" style="gap:8px;max-width:280px">
+        <div class="stack" style="gap:8px;max-width:300px">
           <div class="brand">
             <svg class="brand-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="9" opacity="0.35"/>
@@ -209,7 +229,7 @@
             </svg>
             <span class="brand-name">FailRadar</span>
           </div>
-          <p class="tiny muted">Open-core CI/CD failure intelligence for GitHub Actions, GitLab CI, and Jenkins. Demo login: <code>demo@failradar.dev</code> / <code>demo123456</code>.</p>
+          <p class="tiny muted">Built for engineering teams tired of chasing flaky tests and infra timeouts across GitHub Actions, GitLab CI, and Jenkins. Demo account: <code>demo@failradar.dev</code> / <code>demo123456</code>.</p>
           <span class="tiny muted">© 2026 FailRadar</span>
         </div>
 
@@ -239,7 +259,7 @@
     </footer>
   </div>
 
-  <!-- ======================== AUTHENTICATED SAAS DASHBOARD ======================== -->
+  <!-- ======================== AUTHENTICATED SAAS WORKBENCH ======================== -->
   <div id="app-view" class="view hidden">
     <aside class="sidebar">
       <div class="sidebar-top">
@@ -297,8 +317,8 @@
       <section id="tab-overview" class="tab-panel">
         <div class="page-header">
           <div>
-            <h1>CI/CD Failure Intelligence &amp; ROI</h1>
-            <p class="muted small">Classification, flakiness signals, and engineering time reclaimed across connected pipelines.</p>
+            <h1>CI/CD Overview &amp; ROI</h1>
+            <p class="muted small">Root-cause breakdown, flaky signals, and engineering time reclaimed across your repos.</p>
           </div>
           <div class="header-actions">
             <button class="btn btn-secondary" onclick="openRoiDigestModal()">Export Executive ROI Digest</button>
@@ -374,7 +394,7 @@
         <div class="page-header">
           <div>
             <h1>CI Build Failures</h1>
-            <p class="muted small">Inspect root causes, highlighted log evidence, historical matches, and retry recommendations.</p>
+            <p class="muted small">Click any row to inspect highlighted log lines, historical matches, and retry advice.</p>
           </div>
           <div class="filter-bar">
             <input id="filter-search" class="input" placeholder="Search repo, job, root cause..." oninput="loadFailures()" />
@@ -417,8 +437,8 @@
       <section id="tab-clusters" class="tab-panel hidden">
         <div class="page-header">
           <div>
-            <h1>Failure Clusters &amp; Flaky Test Intelligence</h1>
-            <p class="muted small">Identical failures across branches and repositories are deduplicated via deterministic fingerprinting.</p>
+            <h1>Failure Clusters &amp; Flaky Tests</h1>
+            <p class="muted small">Identical failures across branches and repos deduplicated by fingerprint.</p>
           </div>
         </div>
         <div id="clusters-list" class="cluster-grid"></div>
@@ -429,14 +449,12 @@
         <div class="page-header">
           <div>
             <h1>Analyze &amp; Ingest CI Log</h1>
-            <p class="muted small">Test FailRadar directly inside your workspace and persist findings into your failure knowledge base.</p>
+            <p class="muted small">Submit a raw CI log directly to classify and persist it into your workspace history.</p>
           </div>
         </div>
         <div class="sandbox-grid">
           <div class="card">
-            <div class="card-header">
-              <h3>Submit Build Failure Log</h3>
-            </div>
+            <div class="card-header"><h3>Submit Build Failure Log</h3></div>
             <div id="dash-presets" class="preset-pills"></div>
             <div class="form-row">
               <div class="field">
@@ -470,9 +488,7 @@
             <button class="btn btn-primary" onclick="submitOrgIngest()">Analyze &amp; Save to Workspace</button>
           </div>
           <div class="card">
-            <div class="card-header">
-              <h3>Triage Output &amp; PR Bot Markdown</h3>
-            </div>
+            <div class="card-header"><h3>Triage Output &amp; PR Bot Markdown</h3></div>
             <div id="ingest-result" class="empty-state">Submit a log on the left to persist and triage it with your organization's historical data.</div>
           </div>
         </div>
@@ -482,8 +498,8 @@
       <section id="tab-rules" class="tab-panel hidden">
         <div class="page-header">
           <div>
-            <h1>Custom Organization Classifier Rules</h1>
-            <p class="muted small">Define regex rules for internal microservices, private registries, and bespoke build failures (Team &amp; Enterprise).</p>
+            <h1>Custom Classifier Rules</h1>
+            <p class="muted small">Match company-specific errors, internal registries, and custom runbooks (Team &amp; Enterprise).</p>
           </div>
           <span id="rules-plan-badge" class="badge badge-indigo">Team / Enterprise</span>
         </div>
@@ -539,8 +555,8 @@
       <section id="tab-integrations" class="tab-panel hidden">
         <div class="page-header">
           <div>
-            <h1>CI/CD Integrations, Repositories &amp; Alerts</h1>
-            <p class="muted small">Connect GitHub Actions, GitLab CI, Jenkins, and Slack in under 3 minutes.</p>
+            <h1>Integrations, Repositories &amp; Alerts</h1>
+            <p class="muted small">Connect GitHub Actions, GitLab CI, Jenkins, and Slack webhooks.</p>
           </div>
         </div>
 
@@ -548,7 +564,7 @@
           <div class="card">
             <div class="card-header">
               <h3>Inbound Webhook Endpoints</h3>
-              <button class="btn btn-primary btn-sm" onclick="launchGithubAppManifest()">1-Click Create GitHub App →</button>
+              <button class="btn btn-pine btn-sm" onclick="launchGithubAppManifest()">1-Click Create GitHub App →</button>
             </div>
             <div id="webhook-instructions" class="stack"></div>
           </div>
@@ -599,7 +615,7 @@
         <div class="page-header">
           <div>
             <h1>API Keys</h1>
-            <p class="muted small">Use <code>X-API-Key</code> from the FailRadar CLI, GitHub Action, or custom CI scripts.</p>
+            <p class="muted small">Pass via <code>X-API-Key</code> from the CLI, GitHub Action, or CI scripts.</p>
           </div>
         </div>
         <div class="card">
@@ -617,7 +633,7 @@
         <div class="page-header">
           <div>
             <h1>Billing, Usage &amp; Subscription Plan</h1>
-            <p class="muted small">Transparent open-core SaaS pricing with global subscription billing and instant plan upgrades.</p>
+            <p class="muted small">Flat per-workspace pricing with instant global subscription billing.</p>
           </div>
         </div>
         <div class="two-col">
@@ -646,8 +662,8 @@
       <section id="tab-audit" class="tab-panel hidden">
         <div class="page-header">
           <div>
-            <h1>Enterprise Audit Log</h1>
-            <p class="muted small">Immutable record of workspace access, API keys, billing changes, and cluster triage actions.</p>
+            <h1>Audit Log</h1>
+            <p class="muted small">History of workspace logins, API keys, billing events, and cluster status changes.</p>
           </div>
         </div>
         <div class="card table-card">
@@ -666,12 +682,12 @@
   <div id="auth-modal" class="modal hidden" onclick="if(event.target===this) closeAuthModal()">
     <div class="modal-card">
       <div class="card-header">
-        <h3 id="auth-modal-title">Sign In to FailRadar</h3>
+        <h3 id="auth-modal-title">Sign in to FailRadar</h3>
         <button class="btn btn-ghost btn-sm" onclick="closeAuthModal()">✕</button>
       </div>
       <div class="auth-tabs">
         <button id="auth-tab-login" class="auth-tab active" onclick="setAuthMode('login')">Sign In</button>
-        <button id="auth-tab-register" class="auth-tab" onclick="setAuthMode('register')">Create Free Account</button>
+        <button id="auth-tab-register" class="auth-tab" onclick="setAuthMode('register')">Create Account</button>
       </div>
       <form id="auth-form" onsubmit="submitAuth(event)" class="stack">
         <div id="auth-register-fields" class="stack hidden">
@@ -697,7 +713,7 @@
       <div class="divider"><span>or</span></div>
       <div class="stack">
         <button id="github-oauth-btn" type="button" class="btn btn-secondary btn-full" onclick="startGithubOAuth()">Continue with GitHub</button>
-        <button type="button" class="btn btn-secondary btn-full" onclick="loginDemo()">Explore Demo Workspace</button>
+        <button type="button" class="btn btn-ghost btn-full" onclick="loginDemo()">Open Demo Workspace</button>
       </div>
     </div>
   </div>
