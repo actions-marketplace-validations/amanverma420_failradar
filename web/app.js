@@ -240,6 +240,11 @@ function renderAnalysisHTML(a, prMarkdown = "") {
 
   const actionsHtml = (a.suggested_actions || []).map((act) => `<li>${esc(act)}</li>`).join("");
 
+  const aiPrompt = a.ai_fix_prompt || "";
+  if (aiPrompt) {
+    window.__lastAiFixPrompt = aiPrompt;
+  }
+
   return `
     <div class="diag-box">
       <div class="diag-top">
@@ -264,6 +269,14 @@ function renderAnalysisHTML(a, prMarkdown = "") {
         <ol class="action-list">${actionsHtml}</ol>
       </div>
       ${evidenceHtml ? `<div><div class="small strong mb-12">Extracted Log Evidence</div><div class="evidence-box">${evidenceHtml}</div></div>` : ""}
+      ${
+        aiPrompt
+          ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px">
+              <button class="btn btn-pine btn-sm" type="button" onclick="navigator.clipboard.writeText(window.__lastAiFixPrompt||'');toast('AI Fix Prompt copied — paste into Cursor / Claude / Copilot!','success')">Copy AI Fix Prompt</button>
+              <span class="tiny muted">Ready to paste into Cursor, Claude, or GitHub Copilot</span>
+            </div>`
+          : ""
+      }
       ${
         prMarkdown
           ? `<details><summary class="small muted" style="cursor:pointer">Preview Automated GitHub PR Comment</summary><pre class="code-block mt-12">${esc(prMarkdown)}</pre></details>`
@@ -472,10 +485,68 @@ async function loadOverview() {
     renderCategoryBars(data.by_category || {}, s.total_failures || 1);
     renderOverviewClusters(data.top_clusters || []);
     renderOverviewFlaky(data.top_flaky_tests || [], data.by_repo || []);
-    await loadPredictionsAndCalibration();
+    await Promise.all([loadPredictionsAndCalibration(), loadOnboardingChecklist()]);
   } catch (e) {
     toast(e.message, "error");
   }
+}
+
+async function loadOnboardingChecklist() {
+  const card = document.getElementById("onboarding-card");
+  if (!card || !state.me) return;
+  const dismissKey = `failradar_onboarding_dismissed_${state.me.organization.slug}`;
+  if (localStorage.getItem(dismissKey) === "1") {
+    card.classList.add("hidden");
+    return;
+  }
+  try {
+    const ob = await api("/api/v1/onboarding/status");
+    if (ob.percent_complete >= 100) {
+      card.classList.add("hidden");
+      return;
+    }
+    const actionMap = {
+      connect_repo: ob.github_app_configured
+        ? `<a class="btn btn-pine btn-sm" href="${esc(ob.github_app_install_url)}" target="_blank" rel="noopener">Install GitHub App →</a>`
+        : `<button class="btn btn-secondary btn-sm" onclick="switchTab('integrations')">Connect Repo →</button>`,
+      create_api_key: `<button class="btn btn-secondary btn-sm" onclick="switchTab('apikeys')">Create Key →</button>`,
+      first_failure: `<button class="btn btn-secondary btn-sm" onclick="switchTab('analyzer')">Analyze Log →</button>`,
+      connect_alerts: `<button class="btn btn-secondary btn-sm" onclick="switchTab('integrations')">Add Slack →</button>`,
+    };
+    const stepsHtml = (ob.steps || [])
+      .map(
+        (st) => `
+        <div class="onboarding-step ${st.done ? "is-done" : ""}">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span class="onboarding-check">${st.done ? "✓" : ""}</span>
+            <span class="small ${st.done ? "muted" : "strong"}">${esc(st.title)}</span>
+          </div>
+          ${st.done ? '<span class="badge badge-emerald">Done</span>' : actionMap[st.id] || ""}
+        </div>`
+      )
+      .join("");
+    card.innerHTML = `
+      <div class="card-header">
+        <div>
+          <h3>Workspace Quickstart — ${ob.completed_steps}/${ob.total_steps} completed (${ob.percent_complete}%)</h3>
+          <p class="tiny muted">Go from zero to automated PR triage, flaky test tracking, and weekly Slack digests in 60 seconds. Or run <code>failradar watch</code> locally.</p>
+        </div>
+        <button class="btn btn-ghost btn-sm" onclick="dismissOnboarding()">Dismiss</button>
+      </div>
+      <div class="progress-track mb-12"><div class="progress-fill" style="width:${ob.percent_complete}%"></div></div>
+      <div class="onboarding-steps">${stepsHtml}</div>
+    `;
+    card.classList.remove("hidden");
+  } catch {
+    card.classList.add("hidden");
+  }
+}
+
+function dismissOnboarding() {
+  if (state.me?.organization?.slug) {
+    localStorage.setItem(`failradar_onboarding_dismissed_${state.me.organization.slug}`, "1");
+  }
+  document.getElementById("onboarding-card")?.classList.add("hidden");
 }
 
 function renderTrendChart(days) {
@@ -753,39 +824,92 @@ async function setClusterStatus(id, status) {
   }
 }
 
-async function openQuarantineTicket(clusterId) {
+async function openQuarantineTicket(clusterId, publishToGithub = false) {
   try {
     const issue = await api(`/api/v1/clusters/${clusterId}/quarantine-issue`, {
       method: "POST",
-      body: JSON.stringify({ publish_to_github: false }),
+      body: JSON.stringify({ publish_to_github: publishToGithub }),
     });
     document.getElementById("detail-title").textContent = `Quarantine Issue — ${issue.target_repo}`;
     window.__lastQuarantineText = `${issue.title}\n\n${issue.body}`;
+    const ghStatus = issue.published_to_github
+      ? `<div class="alert-banner">${issue.updated_existing_issue ? "Updated existing" : "Opened new"} GitHub Issue: <a href="${esc(issue.github_issue_url)}" target="_blank" rel="noopener" class="strong">${esc(issue.github_issue_url)}</a></div>`
+      : publishToGithub
+      ? `<div class="tiny muted">GitHub publish skipped (link a GitHub App installation or set <code>FAILRADAR_GITHUB_TOKEN</code> on your server). Copy the issue markdown below instead.</div>`
+      : "";
     document.getElementById("detail-body").innerHTML = `
       <div class="stack">
+        ${ghStatus}
         <div class="diag-kv"><span>Issue Title</span><strong>${esc(issue.title)}</strong></div>
         <pre class="code-block">${esc(issue.body)}</pre>
-        <div style="display:flex;gap:10px;justify-content:flex-end">
+        <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">
+          <button class="btn btn-secondary" onclick="openQuarantineTicket('${esc(clusterId)}', true)">Open / Update on GitHub</button>
           <button class="btn btn-primary" onclick="navigator.clipboard.writeText(window.__lastQuarantineText||'');toast('Quarantine issue copied!','success')">Copy Issue Markdown</button>
         </div>
       </div>
     `;
     document.getElementById("detail-modal").classList.remove("hidden");
+    if (issue.published_to_github) {
+      toast(issue.updated_existing_issue ? "Updated existing GitHub Issue!" : "Opened GitHub Quarantine Issue!", "success");
+    }
   } catch (e) {
     toast(e.message, "error");
   }
 }
 
-async function sendRoiDigestNow() {
+async function openFlakyTestIssueModal(flakyIndex, publishToGithub = false) {
+  const item = (window.__lastFlakyTests || [])[flakyIndex];
+  if (!item) return;
+  try {
+    const issue = await api("/api/v1/tests/flaky/create-issue", {
+      method: "POST",
+      body: JSON.stringify({
+        test_id: item.test_id,
+        repo_name: item.repo_name,
+        flakiness_rate_pct: item.flakiness_rate_pct || 0,
+        total_runs: item.total_runs || 0,
+        failed_runs: item.failed_runs || 0,
+        same_sha_flips: item.same_sha_flips || 0,
+        publish_to_github: publishToGithub,
+      }),
+    });
+    document.getElementById("detail-title").textContent = `Flaky Test Issue — ${issue.target_repo}`;
+    window.__lastQuarantineText = `${issue.title}\n\n${issue.body}`;
+    const ghStatus = issue.published_to_github
+      ? `<div class="alert-banner">${issue.updated_existing_issue ? "Updated existing" : "Opened new"} GitHub Issue: <a href="${esc(issue.github_issue_url)}" target="_blank" rel="noopener" class="strong">${esc(issue.github_issue_url)}</a></div>`
+      : publishToGithub
+      ? `<div class="tiny muted">GitHub publish skipped (link a GitHub App installation or set <code>FAILRADAR_GITHUB_TOKEN</code>). You can copy the markdown below.</div>`
+      : "";
+    document.getElementById("detail-body").innerHTML = `
+      <div class="stack">
+        ${ghStatus}
+        <div class="diag-kv"><span>Issue Title</span><strong>${esc(issue.title)}</strong></div>
+        <pre class="code-block">${esc(issue.body)}</pre>
+        <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">
+          <button class="btn btn-secondary" onclick="openFlakyTestIssueModal(${flakyIndex}, true)">Open / Update on GitHub</button>
+          <button class="btn btn-primary" onclick="navigator.clipboard.writeText(window.__lastQuarantineText||'');toast('Flaky test issue copied!','success')">Copy Issue Markdown</button>
+        </div>
+      </div>
+    `;
+    document.getElementById("detail-modal").classList.remove("hidden");
+    if (issue.published_to_github) {
+      toast(issue.updated_existing_issue ? "Updated existing GitHub Issue!" : "Opened Flaky Test GitHub Issue!", "success");
+    }
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function sendRoiDigestNow(days = 7) {
   try {
     const res = await api("/api/v1/analytics/roi-report/send", {
       method: "POST",
-      body: JSON.stringify({ days: 30 }),
+      body: JSON.stringify({ days }),
     });
     if (res.targets_attempted === 0) {
       toast("Digest generated! Add an enabled Slack/Webhook alert rule under Integrations to deliver automatically.", "info");
     } else {
-      toast(`ROI Digest sent: ${res.delivered}/${res.targets_attempted} channel(s) delivered!`, "success");
+      toast(`Weekly CI Digest sent (${res.flaky_tests_included || 0} flaky tests): ${res.delivered}/${res.targets_attempted} channel(s) delivered!`, "success");
     }
   } catch (e) {
     toast(e.message, "error");
@@ -926,17 +1050,58 @@ async function loadIntegrations() {
     </div>
   `;
 
-  document.getElementById("gha-snippet").textContent = `# Add to .github/workflows/ci.yml
-- name: Triage CI Failure with FailRadar
+  document.getElementById("gha-snippet").textContent = `# Add to .github/workflows/ci.yml (Zero-config: auto-fetches failed job logs!)
+failradar-triage:
+  needs: [test]
   if: failure()
-  uses: amanverma420/failradar/action@main
-  with:
-    api-url: ${origin}
-    api-key: \${{ secrets.FAILRADAR_API_KEY }}
-    log-file: build.log
-    post-pr-comment: "true"`;
+  runs-on: ubuntu-latest
+  permissions:
+    contents: read
+    actions: read
+    pull-requests: write
+  steps:
+    - name: Diagnose CI Failure with FailRadar
+      uses: amanverma420/failradar@main
+      with:
+        api-url: ${origin}
+        api-key: \${{ secrets.FAILRADAR_API_KEY }}
+        post-pr-comment: "true"`;
 
-  const [repoData, alertData] = await Promise.all([api("/api/v1/repositories"), api("/api/v1/alerts")]);
+  const [repoData, alertData, ghAppData] = await Promise.all([
+    api("/api/v1/repositories"),
+    api("/api/v1/alerts"),
+    api("/api/v1/integrations/github-app/installations").catch(() => ({ hosted_app_configured: false, installations: [] })),
+  ]);
+
+  const ghActions = document.getElementById("github-app-actions");
+  if (ghActions) {
+    ghActions.innerHTML = ghAppData.hosted_app_configured
+      ? `<a class="btn btn-pine btn-sm" href="${esc(ghAppData.install_url)}" target="_blank" rel="noopener">Install FailRadar GitHub App →</a>
+         <button class="btn btn-secondary btn-sm" onclick="launchGithubAppManifest()">Self-Host App Manifest</button>`
+      : `<button class="btn btn-pine btn-sm" onclick="launchGithubAppManifest()">1-Click Create GitHub App →</button>`;
+  }
+  const ghList = document.getElementById("github-app-installations-list");
+  if (ghList) {
+    const insts = ghAppData.installations || [];
+    ghList.innerHTML = insts.length
+      ? insts
+          .map(
+            (i) => `
+          <div class="item-row">
+            <div>
+              <div class="strong small">${esc(i.account_login || "GitHub Account")} <span class="badge badge-emerald">Connected</span></div>
+              <div class="tiny muted mono">Installation #${esc(i.installation_id)} · ${esc(i.account_type || "Organization")}</div>
+            </div>
+            <span class="tiny muted">Connected ${fmtDate(i.created_at)}</span>
+          </div>`
+          )
+          .join("")
+      : `<div class="small muted">${
+          ghAppData.hosted_app_configured
+            ? "No GitHub App installations linked yet. Click <strong>Install FailRadar GitHub App</strong> above for zero-YAML CI triage."
+            : "Hosted GitHub App credentials not configured on this server yet. Click <strong>1-Click Create GitHub App</strong> to register yours, or use the zero-config GitHub Action below."
+        }</div>`;
+  }
   const rEl = document.getElementById("repos-list");
   rEl.innerHTML = (repoData.repositories || []).length
     ? repoData.repositories
@@ -1183,15 +1348,19 @@ async function loadFlakyIntelligence() {
     }
 
     let html = "";
+    window.__lastFlakyTests = flaky;
     if (flaky.length) {
       html += '<div class="small strong">Statistically Flaky Tests</div>';
-      flaky.slice(0, 8).forEach((t) => {
+      flaky.slice(0, 8).forEach((t, idx) => {
         html += `<div class="item-row">
           <div>
             <div class="mono small strong">${esc(t.test_id)}</div>
             <div class="tiny muted">${esc(t.repo_name)} · ${t.passed_runs}/${t.total_runs} passed (${t.pass_rate_pct}%) · ${t.same_sha_flips} same-commit flip(s)</div>
           </div>
-          <span class="badge badge-amber">${t.flakiness_rate_pct}% flaky</span>
+          <div style="display:flex;gap:8px;align-items:center;flex-shrink:0">
+            <span class="badge badge-amber">${t.flakiness_rate_pct}% flaky</span>
+            <button class="btn btn-secondary btn-sm" onclick="openFlakyTestIssueModal(${idx}, false)">GitHub Issue</button>
+          </div>
         </div>`;
       });
     }

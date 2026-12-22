@@ -30,7 +30,7 @@ from failradar.saas.security import (
     hash_password,
     validate_password_strength,
 )
-from failradar.saas.service import record_audit
+from failradar.saas.service import create_flaky_test_github_issue, record_audit
 from failradar.saas.v2_service import (
     compute_flaky_test_intelligence,
     export_org_data_bundle,
@@ -77,6 +77,16 @@ class LinkGitHubInstallationRequest(BaseModel):
     account_type: str = Field(default="Organization", max_length=48)
 
 
+class FlakyTestIssueRequest(BaseModel):
+    test_id: str = Field(..., min_length=2, max_length=320)
+    repo_name: str = Field(..., min_length=2, max_length=255)
+    flakiness_rate_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    total_runs: int = Field(default=0, ge=0)
+    failed_runs: int = Field(default=0, ge=0)
+    same_sha_flips: int = Field(default=0, ge=0)
+    publish_to_github: bool = False
+
+
 # ==================== 1. JUNIT XML & STATISTICAL FLAKINESS ====================
 
 @router.post("/api/v1/reports/junit")
@@ -113,6 +123,26 @@ def get_flaky_tests_intelligence(
 ):
     """Return true statistical flaky test rates (same-SHA flips + transitions) and first-failing regression commits."""
     return compute_flaky_test_intelligence(db, auth.org.id, days=days, repo_name=repo)
+
+
+@router.post("/api/v1/tests/flaky/create-issue")
+async def create_flaky_test_issue_endpoint(
+    payload: FlakyTestIssueRequest,
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Generate (and optionally open/update on GitHub) a quarantine issue for a statistically flaky test."""
+    return await create_flaky_test_github_issue(
+        db,
+        auth.org,
+        test_id=payload.test_id,
+        repo_name=payload.repo_name,
+        flakiness_rate_pct=payload.flakiness_rate_pct,
+        total_runs=payload.total_runs,
+        failed_runs=payload.failed_runs,
+        same_sha_flips=payload.same_sha_flips,
+        publish_to_github=payload.publish_to_github,
+    )
 
 
 # ==================== 2. MULTI-USER TEAM INVITES & RBAC ====================

@@ -1,40 +1,53 @@
 name: "FailRadar CI Failure Triage"
-description: "Automatically classify failed CI logs, detect flaky tests & infra outages, and post root-cause triage on Pull Requests."
+description: "Zero-config CI failure triage: auto-fetches failed job logs, detects flaky tests & infra outages, answers 'safe to retry?', and posts root-cause + AI fix prompt on PRs."
+author: "FailRadar"
 branding:
   icon: "activity"
   color: "blue"
 
 inputs:
   log-file:
-    description: "Path to captured CI failure log file"
-    required: true
+    description: "Optional path to a captured CI failure log file. If omitted, FailRadar automatically fetches the failed job logs via GITHUB_TOKEN."
+    required: false
+    default: ""
   api-url:
-    description: "Optional FailRadar SaaS URL (leave empty for free local open-source mode)"
+    description: "Optional FailRadar SaaS URL (e.g. https://failradar-saas.onrender.com). Leave empty for free local open-source mode."
     required: false
     default: ""
   api-key:
-    description: "Optional FailRadar API key (fr_live_...) for historical clustering & analytics"
+    description: "Optional FailRadar API key (fr_live_...) for historical clustering, flaky tracking & Slack alerts"
     required: false
     default: ""
   post-pr-comment:
-    description: "Post root-cause triage comment on the Pull Request (requires GITHUB_TOKEN)"
+    description: "Post root-cause triage comment on the Pull Request (requires GITHUB_TOKEN with pull-requests: write)"
     required: false
     default: "true"
+  include-ai-prompt:
+    description: "Include a copy-ready AI Fix Prompt (Cursor / Claude / Copilot) in the PR comment and Step Summary"
+    required: false
+    default: "true"
+  fail-on-fix-required:
+    description: "Exit non-zero (2 for fix required, 3 for security block) when failure is not retry-safe"
+    required: false
+    default: "false"
   github-token:
-    description: "GitHub token for posting PR comments"
+    description: "GitHub token for auto-fetching failed job logs and posting PR comments"
     required: false
     default: ${{ github.token }}
 
 outputs:
   category:
-    description: "Classified failure category"
+    description: "Classified failure category (infrastructure, flaky_test, dependency, configuration, code_defect, security, unknown)"
     value: ${{ steps.triage.outputs.category }}
   retry-safe:
     description: "Whether retrying this job is safe (true/false)"
     value: ${{ steps.triage.outputs.retry_safe }}
   fingerprint:
-    description: "Deterministic error fingerprint"
+    description: "Deterministic SHA-256 error fingerprint"
     value: ${{ steps.triage.outputs.fingerprint }}
+  root-cause:
+    description: "One-line diagnosed root cause"
+    value: ${{ steps.triage.outputs.root_cause }}
 
 runs:
   using: "composite"
@@ -47,6 +60,8 @@ runs:
         INPUT_API_URL: ${{ inputs.api-url }}
         INPUT_API_KEY: ${{ inputs.api-key }}
         INPUT_POST_PR_COMMENT: ${{ inputs.post-pr-comment }}
+        INPUT_INCLUDE_AI_PROMPT: ${{ inputs.include-ai-prompt }}
+        INPUT_FAIL_ON_FIX_REQUIRED: ${{ inputs.fail-on-fix-required }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         python3 "${{ github.action_path }}/entrypoint.py"
