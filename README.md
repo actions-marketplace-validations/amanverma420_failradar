@@ -49,7 +49,12 @@ pip install failradar
 # Analyze any build log file or piped output
 failradar analyze path/to/build.log --job docker-build
 cat ci.log | failradar analyze --format json
-cat ci.log | failradar analyze --format markdown
+cat ci.log | failradar analyze --ai-prompt
+cat ci.log | failradar analyze --format prompt   # copy-ready prompt for Cursor/Claude/Copilot
+
+# Watch your current branch's GitHub Actions run and diagnose failures in your terminal
+failradar watch
+failradar watch --repo owner/repo --branch main --once
 
 # Automation exit codes: 0 = retry-safe, 2 = fix required, 3 = security block
 failradar analyze build.log --strict-exit
@@ -105,17 +110,25 @@ rules:
 
 ## CI/CD Integration Examples
 
-### GitHub Actions (Drop-In Action)
+### GitHub Actions (Zero-Config Drop-In Action — Auto-Fetches Failed Job Logs)
 ```yaml
-- name: Triage CI Failure with FailRadar
+failradar-triage:
+  needs: [test]
   if: failure()
-  uses: amanverma420/failradar@v1
-  with:
-    log-file: ci-build.log
-    api-url: https://failradar-saas.onrender.com
-    api-key: ${{ secrets.FAILRADAR_API_KEY }}
-    post-pr-comment: "true"
+  runs-on: ubuntu-latest
+  permissions:
+    contents: read
+    actions: read
+    pull-requests: write
+  steps:
+    - name: Triage CI Failure with FailRadar
+      uses: amanverma420/failradar@main
+      with:
+        api-url: https://failradar-saas.onrender.com
+        api-key: ${{ secrets.FAILRADAR_API_KEY }}
+        post-pr-comment: "true"
 ```
+*(No `log-file` needed and zero `pip install` overhead — runs on Python stdlib and auto-fetches failed job logs via `GITHUB_TOKEN`, posting a PR comment with root cause, retry advice, and a copy-ready AI Fix Prompt.)*
 
 ### GitLab CI / Jenkins / CircleCI / Azure DevOps / Bitbucket / Buildkite / AWS CodeBuild
 Configure inbound webhooks under **Integrations & Alerts** in your FailRadar workspace:

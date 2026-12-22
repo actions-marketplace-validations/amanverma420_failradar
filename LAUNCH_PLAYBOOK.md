@@ -58,8 +58,29 @@ fly deploy
 
 ---
 
-## Step 4 — Activate Live Revenue (Stripe Billing)
+## Step 4 — Activate Live Revenue (Dodo Payments — Recommended, or Stripe)
 
+### Option A: Dodo Payments (Global Merchant of Record — India + Global USD/INR/VAT/GST)
+1. In **Dodo Payments Dashboard** (switch to **Live mode** at bottom-left) → **Products**, create 3 recurring monthly subscriptions:
+   - **FailRadar Pro**: `$49/month` → copy Live Product ID (`pdt_...`)
+   - **FailRadar Team**: `$199/month` → copy Live Product ID (`pdt_...`)
+   - **FailRadar Enterprise**: `$999/month` → copy Live Product ID (`pdt_...`)
+2. In **Developer → Webhooks** (Live mode), add endpoint:
+   - URL: `https://your-domain.com/api/v1/webhooks/dodo`
+   - Events: `subscription.active`, `subscription.renewed`, `payment.succeeded`, `subscription.cancelled`, `subscription.expired`, `subscription.failed`
+   - Copy the Live Signing Secret (`whsec_...`).
+3. In **Developer → API Keys** (Live mode), create a live API key and set these env vars on Render:
+   ```env
+   FAILRADAR_BILLING_PROVIDER=dodo
+   FAILRADAR_DODO_TEST_MODE=false
+   FAILRADAR_DODO_API_KEY=...
+   FAILRADAR_DODO_WEBHOOK_SECRET=whsec_...
+   FAILRADAR_DODO_PRODUCT_PRO=pdt_...
+   FAILRADAR_DODO_PRODUCT_TEAM=pdt_...
+   FAILRADAR_DODO_PRODUCT_ENTERPRISE=pdt_...
+   ```
+
+### Option B: Stripe Billing
 1. In **Stripe Dashboard -> Products**, create 3 recurring monthly prices:
    - **FailRadar Pro**: `$49/month` -> copy `price_...`
    - **FailRadar Team**: `$199/month` -> copy `price_...`
@@ -75,11 +96,26 @@ fly deploy
    FAILRADAR_STRIPE_PRICE_TEAM=price_...
    FAILRADAR_STRIPE_PRICE_ENTERPRISE=price_...
    ```
-   Once set, FailRadar automatically switches from **Local Sandbox Mode** to **Stripe Live Checkout**!
 
 ---
 
-## Step 5 — Enable GitHub OAuth & Optional LLM Fallback
+## Step 5 — Enable 1-Click Public GitHub App, GitHub OAuth & Optional LLM Fallback
+
+### Hosted Public GitHub App (Zero-YAML Install for Customers)
+1. Go to GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App** (or click **1-Click Create GitHub App** inside FailRadar → Integrations):
+   - **Webhook URL:** `https://your-domain.com/api/v1/webhooks/github-app`
+   - **Webhook Secret:** generate a random secret (`FAILRADAR_GITHUB_WEBHOOK_SECRET`)
+   - **Permissions:** Actions (`Read & write`), Checks (`Read & write`), Issues (`Read & write`), Pull requests (`Read & write`), Metadata (`Read-only`)
+   - **Subscribe to events:** `Workflow job`, `Workflow run`, `Installation`
+   - **Where can this GitHub App be installed?** Select **Any account** (public).
+2. Generate a **Private Key** (`.pem`), base64-encode it (or paste with `\n`), and set on Render:
+   ```env
+   FAILRADAR_GITHUB_APP_SLUG=failradar
+   FAILRADAR_GITHUB_APP_ID=<numeric-app-id>
+   FAILRADAR_GITHUB_APP_PRIVATE_KEY=<base64-or-pem>
+   FAILRADAR_GITHUB_WEBHOOK_SECRET=<webhook-secret>
+   ```
+   Once set, FailRadar automatically displays the **Install FailRadar GitHub App** button in Guided Onboarding and Integrations.
 
 ### GitHub OAuth ("Continue with GitHub")
 1. GitHub -> Settings -> Developer Settings -> OAuth Apps -> **New OAuth App**:

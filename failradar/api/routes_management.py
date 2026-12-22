@@ -7,9 +7,10 @@ import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
+from failradar.adapters.github_app import is_hosted_github_app_configured
 from failradar.api.deps import AuthContext, get_auth_context, require_admin
 from failradar.config import get_settings
 from failradar.saas.billing import (
@@ -20,7 +21,16 @@ from failradar.saas.billing import (
     get_plan,
 )
 from failradar.saas.database import get_db
-from failradar.saas.models import AlertRule, ApiKey, AuditLog, CustomRule, Repository, utcnow
+from failradar.saas.models import (
+    AlertRule,
+    ApiKey,
+    AuditLog,
+    BuildFailure,
+    CustomRule,
+    GitHubInstallation,
+    Repository,
+    utcnow,
+)
 from failradar.saas.security import (
     generate_api_key,
     validate_outbound_webhook_url,
@@ -585,7 +595,7 @@ def get_github_app_manifest(auth: AuthContext = Depends(get_auth_context)):
         "public": False,
         "default_permissions": {
             "actions": "write",
-            "checks": "read",
+            "checks": "write",
             "issues": "write",
             "pull_requests": "write",
             "metadata": "read",
@@ -596,6 +606,72 @@ def get_github_app_manifest(auth: AuthContext = Depends(get_auth_context)):
         "github_create_url": "https://github.com/settings/apps/new",
         "manifest": manifest,
         "webhook_secret": auth.org.webhook_secret,
+    }
+
+
+# --- Guided Onboarding Status ---
+@router.get("/onboarding/status")
+def get_onboarding_status(
+    auth: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    """Return 4-step workspace onboarding completion state for the dashboard quickstart checklist."""
+    settings = get_settings()
+    repo_count = db.scalar(select(func.count(Repository.id)).where(Repository.org_id == auth.org.id)) or 0
+    gh_inst_count = (
+        db.scalar(select(func.count(GitHubInstallation.id)).where(GitHubInstallation.org_id == auth.org.id)) or 0
+    )
+    key_count = (
+        db.scalar(
+            select(func.count(ApiKey.id)).where(ApiKey.org_id == auth.org.id, ApiKey.revoked_at.is_(None))
+        )
+        or 0
+    )
+    alert_count = (
+        db.scalar(
+            select(func.count(AlertRule.id)).where(AlertRule.org_id == auth.org.id, AlertRule.enabled.is_(True))
+        )
+        or 0
+    )
+    failure_count = db.scalar(select(func.count(BuildFailure.id)).where(BuildFailure.org_id == auth.org.id)) or 0
+
+    steps = [
+        {
+            "id": "connect_repo",
+            "title": "Connect a repository or GitHub App",
+            "done": (repo_count + gh_inst_count) > 0,
+        },
+        {
+            "id": "create_api_key",
+            "title": "Generate an API key for CI / CLI",
+            "done": key_count > 0,
+        },
+        {
+            "id": "first_failure",
+            "title": "Analyze your first CI build failure",
+            "done": failure_count > 0,
+        },
+        {
+            "id": "connect_alerts",
+            "title": "Connect Slack / Webhook alerts & weekly digest",
+            "done": alert_count > 0,
+        },
+    ]
+    completed = sum(1 for s in steps if s["done"])
+    return {
+        "completed_steps": completed,
+        "total_steps": len(steps),
+        "percent_complete": int(round((completed / len(steps)) * 100)),
+        "steps": steps,
+        "github_app_configured": is_hosted_github_app_configured(),
+        "github_app_install_url": f"https://github.com/apps/{settings.github_app_slug}/installations/new?state={auth.org.slug}",
+        "counts": {
+            "repositories": int(repo_count),
+            "github_installations": int(gh_inst_count),
+            "api_keys": int(key_count),
+            "alerts": int(alert_count),
+            "failures": int(failure_count),
+        },
     }
 
 

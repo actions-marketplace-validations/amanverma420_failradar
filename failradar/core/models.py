@@ -98,8 +98,40 @@ class AnalysisReport:
             "secondary_findings": self.secondary_findings,
             "timeline": self.timeline,
             "remediation_patch": self.remediation_patch,
+            "ai_fix_prompt": self.build_ai_fix_prompt(
+                job_name=str(self.metadata.get("job_name") or "build"),
+                repo_name=str(self.metadata.get("repo_name") or ""),
+            ),
             "metadata": self.metadata,
         }
+
+    def build_ai_fix_prompt(self, *, job_name: str = "build", repo_name: str = "") -> str:
+        """Build a concise, copy-ready prompt for Cursor, Claude, or Copilot to fix this CI failure."""
+        header = f"Fix this CI failure in job `{job_name}`"
+        if repo_name:
+            header += f" ({repo_name})"
+        parts = [
+            f"{header}:",
+            f"- Category: {self.category.value} / {self.subcategory}",
+            f"- Root cause: {self.root_cause}",
+            f"- Retry safe: {'yes' if self.retry_safe else 'no'} ({self.retry_reason})",
+        ]
+        if self.failing_tests:
+            parts.append(f"- Failing tests: {', '.join(self.failing_tests[:5])}")
+        if self.suggested_actions:
+            parts.append("- Suggested direction: " + "; ".join(self.suggested_actions[:2]))
+        if self.evidence:
+            parts.append("\nKey CI log evidence:")
+            parts.append("```text")
+            for snippet in self.evidence[:6]:
+                marker = ">>> " if snippet.highlight else "    "
+                parts.append(f"{marker}L{snippet.line_number}: {snippet.content}")
+            parts.append("```")
+        parts.append(
+            "\nIdentify the exact cause in the codebase and propose the minimal, safe fix "
+            "(or test stabilization if this is a timing/flaky issue)."
+        )
+        return "\n".join(parts)
 
     def to_pr_markdown(
         self,
@@ -108,6 +140,7 @@ class AnalysisReport:
         job_name: str = "build",
         run_url: str | None = None,
         dashboard_url: str | None = None,
+        include_ai_prompt: bool = True,
     ) -> str:
         badge_map = {
             FailureCategory.INFRASTRUCTURE: "INFRASTRUCTURE",
@@ -179,6 +212,19 @@ class AnalysisReport:
             lines.append("```diff")
             lines.append(self.remediation_patch)
             lines.append("```")
+            lines.append("</details>")
+            lines.append("")
+
+        if include_ai_prompt:
+            ai_prompt = self.build_ai_fix_prompt(
+                job_name=job_name,
+                repo_name=str(self.metadata.get("repo_name") or ""),
+            )
+            lines.append("<details><summary>Copy AI Fix Prompt (Cursor / Claude / Copilot)</summary>")
+            lines.append("")
+            lines.append("~~~~markdown")
+            lines.append(ai_prompt)
+            lines.append("~~~~")
             lines.append("</details>")
             lines.append("")
 

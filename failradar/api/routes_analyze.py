@@ -485,6 +485,8 @@ async def quarantine_cluster_issue(
         cluster,
         repo_name=payload.repo_name.strip(),
         publish_to_github=payload.publish_to_github,
+        db=db,
+        org_id=auth.org.id,
     )
     record_audit(
         db,

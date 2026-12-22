@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -13,7 +14,10 @@ import httpx
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from failradar.adapters.notifications import dispatch_alert_notification
+from failradar.adapters.notifications import (
+    build_weekly_slack_digest_payload,
+    dispatch_alert_notification,
+)
 from failradar.api.metrics import record_analysis_metric
 from failradar.config import get_settings
 from failradar.core.analyzer import FailureAnalyzer, compile_cached_regex
@@ -490,8 +494,15 @@ async def send_roi_digest_notifications(
     days: int = 7,
     webhook_url_override: str = "",
 ) -> dict[str, Any]:
-    """Dispatch the Executive ROI Digest to org Slack/Webhook channels."""
+    """Dispatch the Weekly CI & Flaky Test Digest to org Slack/Webhook channels."""
+    from failradar.saas.v2_service import compute_flaky_test_intelligence
+
     digest = build_executive_roi_report(db, org, days=days)
+    analytics = compute_org_analytics(db, org, days=days)
+    flaky_intel = compute_flaky_test_intelligence(db, org.id, days=days)
+    combined_flaky = flaky_intel.get("flaky_tests") or analytics.get("top_flaky_tests") or []
+    base_url = get_settings().base_url.rstrip("/")
+
     targets: list[tuple[str, str]] = []
     if webhook_url_override:
         targets.append(("slack" if "hooks.slack.com" in webhook_url_override else "webhook", webhook_url_override))
@@ -502,16 +513,29 @@ async def send_roi_digest_notifications(
         for r in rules:
             targets.append((r.channel_type, r.webhook_url))
 
+    slack_payload = build_weekly_slack_digest_payload(
+        org_name=org.name,
+        days=days,
+        summary=digest["summary"],
+        top_clusters=analytics.get("top_clusters", []),
+        flaky_tests=combined_flaky,
+        dashboard_url=base_url,
+    )
+
     delivered = 0
     for ch_type, url in targets:
         ok, _ = validate_outbound_webhook_url(url, resolve_dns=True)
         if not ok:
             continue
-        payload = (
-            {"text": f"*{digest['subject']}*\n\n{digest['markdown']}"}
-            if ch_type == "slack"
-            else {"event": "ci_digest.summary", **digest}
-        )
+        if ch_type == "slack":
+            payload: dict[str, Any] = slack_payload
+        else:
+            payload = {
+                "event": "ci_digest.weekly",
+                "content": f"**{digest['subject']}**\n{digest['markdown'][:1800]}",
+                "flaky_tests": combined_flaky[:10],
+                **digest,
+            }
         try:
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 resp = await client.post(url, json=payload)
@@ -530,7 +554,86 @@ async def send_roi_digest_notifications(
         detail={"days": days, "targets": len(targets), "delivered": delivered},
     )
     db.commit()
-    return {"digest": digest, "targets_attempted": len(targets), "delivered": delivered}
+    return {
+        "digest": digest,
+        "flaky_tests_included": len(combined_flaky),
+        "slack_preview": slack_payload,
+        "targets_attempted": len(targets),
+        "delivered": delivered,
+    }
+
+
+async def _resolve_github_token_for_org(db: Session | None, org_id: str | None) -> str:
+    """Resolve a GitHub token from a linked GitHub App installation first, then env PAT."""
+    if db is not None and org_id:
+        from failradar.adapters.github_app import get_installation_access_token
+        from failradar.saas.models import GitHubInstallation
+
+        inst = db.scalar(
+            select(GitHubInstallation)
+            .where(GitHubInstallation.org_id == org_id)
+            .order_by(desc(GitHubInstallation.created_at))
+        )
+        if inst:
+            tok = await get_installation_access_token(inst.installation_id)
+            if tok:
+                return tok
+    return get_settings().github_token.strip()
+
+
+async def _publish_or_update_github_issue(
+    *,
+    token: str,
+    target_repo: str,
+    title: str,
+    body: str,
+    marker: str,
+    labels: list[str],
+    api_base: str = "https://api.github.com",
+) -> tuple[str | None, bool]:
+    """Open a new GitHub Issue or comment on an existing open FailRadar issue with the same marker.
+
+    Returns (issue_html_url, updated_existing).
+    """
+    if not token or "/" not in target_repo:
+        return None, False
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "FailRadar-Bot/2.3",
+    }
+    base = api_base.rstrip("/")
+    full_body = f"{marker}\n{body}"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            # Check open FailRadar issues for deduplication
+            existing_r = await client.get(
+                f"{base}/repos/{target_repo}/issues",
+                params={"state": "open", "labels": "failradar", "per_page": 50},
+                headers=headers,
+            )
+            if existing_r.status_code == 200:
+                for iss in existing_r.json():
+                    if marker in (iss.get("body") or ""):
+                        issue_num = iss["number"]
+                        await client.post(
+                            f"{base}/repos/{target_repo}/issues/{issue_num}/comments",
+                            headers=headers,
+                            json={"body": f"### FailRadar Update\n\n{body}"},
+                        )
+                        return iss.get("html_url"), True
+
+            create_r = await client.post(
+                f"{base}/repos/{target_repo}/issues",
+                headers=headers,
+                json={"title": title, "body": full_body, "labels": labels},
+            )
+            if create_r.status_code in (200, 201):
+                return create_r.json().get("html_url"), False
+    except httpx.HTTPError:
+        return None, False
+    return None, False
 
 
 async def create_quarantine_issue(
@@ -538,11 +641,19 @@ async def create_quarantine_issue(
     *,
     repo_name: str = "",
     publish_to_github: bool = False,
+    db: Session | None = None,
+    org_id: str | None = None,
 ) -> dict[str, Any]:
-    """Generate a ready-to-file flaky/recurring failure quarantine issue (and optionally open on GitHub)."""
+    """Generate a ready-to-file flaky/recurring failure quarantine issue (and optionally open/update on GitHub)."""
     repos = json.loads(cluster.affected_repos_json or "[]")
     target_repo = repo_name or (repos[0] if repos else "org/repo")
     title = f"[FailRadar Quarantine] {cluster.root_cause} ({cluster.occurrence_count}x CI failures)"
+    marker = f"<!-- failradar-fp:{cluster.fingerprint} -->"
+    ai_prompt = (
+        f"Stabilize or fix recurring CI failure `{cluster.root_cause}` "
+        f"(category: {cluster.category}/{cluster.subcategory}, seen {cluster.occurrence_count}x in {target_repo}).\n"
+        f"Normalized error signature:\n```text\n{cluster.signature}\n```"
+    )
     body = "\n".join(
         [
             "## Automated CI Stability Quarantine Ticket",
@@ -563,32 +674,120 @@ async def create_quarantine_issue(
             "- [ ] Quarantine or mark affected test(s) with retry/xfail to unblock PR queue",
             "- [ ] Inspect timing dependencies, shared state, or external service readiness",
             "- [ ] Mark cluster as `resolved` in FailRadar once stabilized",
+            "",
+            "<details><summary>Copy AI Fix Prompt (Cursor / Claude / Copilot)</summary>",
+            "",
+            "~~~~markdown",
+            ai_prompt,
+            "~~~~",
+            "</details>",
         ]
     )
 
     github_issue_url = None
-    settings = get_settings()
-    if publish_to_github and settings.github_token and "/" in target_repo:
-        try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                r = await client.post(
-                    f"https://api.github.com/repos/{target_repo}/issues",
-                    headers={
-                        "Authorization": f"Bearer {settings.github_token}",
-                        "Accept": "application/vnd.github+json",
-                        "User-Agent": "FailRadar-Bot/1.0",
-                    },
-                    json={"title": title, "body": body, "labels": ["ci-flaky", "failradar"]},
-                )
-                if r.status_code in (200, 201):
-                    github_issue_url = r.json().get("html_url")
-        except httpx.HTTPError:
-            pass
+    updated_existing = False
+    if publish_to_github and "/" in target_repo:
+        token = await _resolve_github_token_for_org(db, org_id or cluster.org_id)
+        github_issue_url, updated_existing = await _publish_or_update_github_issue(
+            token=token,
+            target_repo=target_repo,
+            title=title,
+            body=body,
+            marker=marker,
+            labels=["ci-flaky", "failradar"],
+        )
 
     return {
         "target_repo": target_repo,
         "title": title,
         "body": body,
         "published_to_github": github_issue_url is not None,
+        "updated_existing_issue": updated_existing,
+        "github_issue_url": github_issue_url,
+    }
+
+
+async def create_flaky_test_github_issue(
+    db: Session,
+    org: Organization,
+    *,
+    test_id: str,
+    repo_name: str,
+    flakiness_rate_pct: float = 0.0,
+    total_runs: int = 0,
+    failed_runs: int = 0,
+    same_sha_flips: int = 0,
+    publish_to_github: bool = False,
+) -> dict[str, Any]:
+    """Generate (and optionally publish/deduplicate on GitHub) a quarantine ticket for a statistical flaky test."""
+    target_repo = repo_name.strip() or "org/repo"
+    clean_test = test_id.strip()
+    marker_hash = hashlib.sha256(f"{target_repo}:{clean_test}".encode("utf-8")).hexdigest()[:16]
+    marker = f"<!-- failradar-flaky:{marker_hash} -->"
+    title = f"[FailRadar Flaky Test] Quarantine `{clean_test}` ({flakiness_rate_pct:.0f}% flaky)"
+    ai_prompt = (
+        f"Stabilize flaky test `{clean_test}` in `{target_repo}`. "
+        f"It failed {failed_runs}/{total_runs} recent runs ({flakiness_rate_pct:.1f}% flakiness, "
+        f"{same_sha_flips} same-commit pass/fail flip(s)). "
+        "Find shared mutable state, clock/timeout assumptions, or unawaited async operations and propose a deterministic fix."
+    )
+    body = "\n".join(
+        [
+            "## Automated Flaky Test Quarantine Ticket",
+            "",
+            f"- **Test ID:** `{clean_test}`",
+            f"- **Repository:** `{target_repo}`",
+            f"- **Flakiness Rate:** **{flakiness_rate_pct:.1f}%**",
+            f"- **Recent Runs:** {failed_runs} failed / {total_runs} total",
+            f"- **Same-Commit Pass/Fail Flips:** {same_sha_flips}",
+            "",
+            "### Remediation Checklist",
+            "- [ ] Quarantine or isolate this test so it stops blocking PR merges",
+            "- [ ] Eliminate non-deterministic sleeps, shared DB/port state, or unmocked network calls",
+            "- [ ] Re-verify 10 consecutive green runs before removing quarantine",
+            "",
+            "<details><summary>Copy AI Fix Prompt (Cursor / Claude / Copilot)</summary>",
+            "",
+            "~~~~markdown",
+            ai_prompt,
+            "~~~~",
+            "</details>",
+        ]
+    )
+
+    github_issue_url = None
+    updated_existing = False
+    if publish_to_github and "/" in target_repo:
+        token = await _resolve_github_token_for_org(db, org.id)
+        github_issue_url, updated_existing = await _publish_or_update_github_issue(
+            token=token,
+            target_repo=target_repo,
+            title=title,
+            body=body,
+            marker=marker,
+            labels=["flaky-test", "failradar"],
+        )
+
+    record_audit(
+        db,
+        org_id=org.id,
+        actor_email="flaky-bot@failradar",
+        action="flaky_test.github_issue_generated",
+        resource_type="test",
+        resource_id=clean_test[:120],
+        detail={
+            "target_repo": target_repo,
+            "published": github_issue_url is not None,
+            "updated_existing": updated_existing,
+        },
+    )
+    db.commit()
+    return {
+        "test_id": clean_test,
+        "target_repo": target_repo,
+        "title": title,
+        "body": body,
+        "published_to_github": github_issue_url is not None,
+        "updated_existing_issue": updated_existing,
         "github_issue_url": github_issue_url,
     }

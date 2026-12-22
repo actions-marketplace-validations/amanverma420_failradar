@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import click
@@ -26,9 +30,15 @@ def cli() -> None:
 @click.option("--repo", default="", help="Repository name (e.g. org/repo) when pushing to SaaS.")
 @click.option("--branch", default="main", help="Git branch name.")
 @click.option("--provider", default="github_actions", help="CI provider (github_actions, gitlab_ci, jenkins, generic).")
-@click.option("--format", "output_format", type=click.Choice(["text", "json", "markdown"]), default="text")
+@click.option("--format", "output_format", type=click.Choice(["text", "json", "markdown", "prompt"]), default="text")
 @click.option("--api-url", envvar="FAILRADAR_API_URL", default="", help="FailRadar SaaS URL to persist failure.")
 @click.option("--api-key", envvar="FAILRADAR_API_KEY", default="", help="FailRadar API key (fr_live_...).")
+@click.option(
+    "--ai-prompt",
+    is_flag=True,
+    default=False,
+    help="Append a copy-ready Cursor/Claude/Copilot fix prompt to text output.",
+)
 @click.option(
     "--strict-exit",
     is_flag=True,
@@ -44,6 +54,7 @@ def analyze(
     output_format: str,
     api_url: str,
     api_key: str,
+    ai_prompt: bool,
     strict_exit: bool,
 ) -> None:
     """Analyze a failed CI log file (or stdin) locally or push it to FailRadar SaaS."""
@@ -90,38 +101,220 @@ def analyze(
         click.echo(json.dumps(analysis, indent=2))
     elif output_format == "markdown":
         click.echo(markdown)
+    elif output_format == "prompt":
+        click.echo(analysis.get("ai_fix_prompt", ""))
     else:
-        conf = int(round(analysis["confidence"] * 100))
-        retry_str = "YES (safe to retry)" if analysis["retry_safe"] else "NO (fix required)"
-        click.echo("=" * 68)
-        click.echo(f"FailRadar Triage :: {job}")
-        click.echo("=" * 68)
-        click.echo(f"Classification : {analysis['category'].upper()} / {analysis['subcategory']} ({conf}% confidence)")
-        click.echo(f"Root Cause     : {analysis['root_cause']}")
-        click.echo(f"Retry Safe?    : {retry_str} — {analysis['retry_reason']}")
-        click.echo(f"Owner Team     : {analysis['owner_team']}")
-        click.echo(f"Fingerprint    : {analysis['fingerprint']}")
-        if analysis.get("secondary_findings"):
-            click.echo(f"Other Signals  : {len(analysis['secondary_findings'])} secondary finding(s) detected")
-        if analysis.get("failing_tests"):
-            click.echo(f"Failing Tests  : {', '.join(analysis['failing_tests'][:5])}")
-        if analysis.get("similar_failures_count", 0) > 0:
-            click.echo(f"History        : Seen {analysis['similar_failures_count']} time(s) previously")
-        click.echo("\nRecommended Next Steps:")
-        for idx, act in enumerate(analysis.get("suggested_actions", []), 1):
-            click.echo(f"  {idx}. {act}")
-        if analysis.get("evidence"):
-            click.echo("\nKey Log Evidence:")
-            for ev in analysis["evidence"][:6]:
-                prefix = ">>>" if ev.get("highlight") else "   "
-                click.echo(f"  {prefix} L{ev['line_number']}: {ev['content']}")
-        click.echo("=" * 68)
+        _echo_triage_report(job, analysis, show_ai_prompt=ai_prompt)
 
     if strict_exit:
         if analysis["category"] == "security":
             raise SystemExit(3)
         if not analysis["retry_safe"]:
             raise SystemExit(2)
+
+
+def _echo_triage_report(job: str, analysis: dict, *, show_ai_prompt: bool = False) -> None:
+    conf = int(round(analysis["confidence"] * 100))
+    retry_str = "YES (safe to retry)" if analysis["retry_safe"] else "NO (fix required)"
+    click.echo("=" * 68)
+    click.echo(f"FailRadar Triage :: {job}")
+    click.echo("=" * 68)
+    click.echo(f"Classification : {analysis['category'].upper()} / {analysis['subcategory']} ({conf}% confidence)")
+    click.echo(f"Root Cause     : {analysis['root_cause']}")
+    click.echo(f"Retry Safe?    : {retry_str} — {analysis['retry_reason']}")
+    click.echo(f"Owner Team     : {analysis['owner_team']}")
+    click.echo(f"Fingerprint    : {analysis['fingerprint']}")
+    if analysis.get("secondary_findings"):
+        click.echo(f"Other Signals  : {len(analysis['secondary_findings'])} secondary finding(s) detected")
+    if analysis.get("failing_tests"):
+        click.echo(f"Failing Tests  : {', '.join(analysis['failing_tests'][:5])}")
+    if analysis.get("similar_failures_count", 0) > 0:
+        click.echo(f"History        : Seen {analysis['similar_failures_count']} time(s) previously")
+    click.echo("\nRecommended Next Steps:")
+    for idx, act in enumerate(analysis.get("suggested_actions", []), 1):
+        click.echo(f"  {idx}. {act}")
+    if analysis.get("evidence"):
+        click.echo("\nKey Log Evidence:")
+        for ev in analysis["evidence"][:6]:
+            prefix = ">>>" if ev.get("highlight") else "   "
+            click.echo(f"  {prefix} L{ev['line_number']}: {ev['content']}")
+    if show_ai_prompt and analysis.get("ai_fix_prompt"):
+        click.echo("\n--- AI Fix Prompt (copy into Cursor / Claude / Copilot) ---")
+        click.echo(analysis["ai_fix_prompt"])
+    click.echo("=" * 68)
+
+
+def _detect_git_repo_and_branch() -> tuple[str, str]:
+    """Infer owner/repo and current git branch from the local working tree."""
+    repo = ""
+    branch = ""
+    try:
+        remote = subprocess.check_output(
+            ["git", "config", "--get", "remote.origin.url"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        m = re.search(r"github\.com[:/]([^/]+/[^/\s]+?)(?:\.git)?$", remote)
+        if m:
+            repo = m.group(1)
+    except Exception:
+        pass
+    try:
+        branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except Exception:
+        pass
+    return repo, branch
+
+
+@cli.command("watch")
+@click.option("--repo", default="", help="GitHub repository (owner/repo). Auto-detected from git remote if omitted.")
+@click.option("--branch", default="", help="Git branch to watch. Auto-detected from current git branch if omitted.")
+@click.option("--run-id", default="", help="Specific GitHub Actions workflow run ID to inspect.")
+@click.option("--token", envvar="GITHUB_TOKEN", default="", help="GitHub token (falls back to GITHUB_TOKEN env var).")
+@click.option("--interval", default=10, type=int, help="Polling interval in seconds while run is in progress.")
+@click.option("--once", is_flag=True, default=False, help="Inspect latest run immediately without polling.")
+@click.option("--ai-prompt", is_flag=True, default=True, help="Print copy-ready AI Fix Prompt on failure.")
+@click.option("--api-url", envvar="FAILRADAR_API_URL", default="", help="Optional FailRadar SaaS URL to persist failure.")
+@click.option("--api-key", envvar="FAILRADAR_API_KEY", default="", help="Optional FailRadar API key (fr_live_...).")
+@click.option("--github-api", default="https://api.github.com", help="GitHub REST API base URL.")
+def watch_cmd(
+    repo: str,
+    branch: str,
+    run_id: str,
+    token: str,
+    interval: int,
+    once: bool,
+    ai_prompt: bool,
+    api_url: str,
+    api_key: str,
+    github_api: str,
+) -> None:
+    """Watch the current branch's GitHub Actions run and diagnose failed jobs right in your terminal."""
+    detected_repo, detected_branch = _detect_git_repo_and_branch()
+    repo = (repo or detected_repo).strip()
+    branch = (branch or detected_branch or "main").strip()
+    if not repo or "/" not in repo:
+        raise click.UsageError("Could not detect GitHub repo from git remote. Pass --repo owner/repo.")
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "FailRadar-CLI/2.3",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    api_base = github_api.rstrip("/")
+    click.echo(f"FailRadar watch :: {repo} (branch: {branch})")
+
+    with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+        run_obj: dict | None = None
+        while True:
+            if run_id:
+                r = client.get(f"{api_base}/repos/{repo}/actions/runs/{run_id}", headers=headers)
+                if r.status_code >= 400:
+                    raise click.ClickException(f"GitHub API error ({r.status_code}): {r.text[:200]}")
+                run_obj = r.json()
+            else:
+                r = client.get(
+                    f"{api_base}/repos/{repo}/actions/runs",
+                    params={"branch": branch, "per_page": 5},
+                    headers=headers,
+                )
+                if r.status_code >= 400:
+                    hint = " Set GITHUB_TOKEN for private repos." if r.status_code in (401, 403, 404) else ""
+                    raise click.ClickException(f"GitHub API error ({r.status_code}): {r.text[:200]}{hint}")
+                runs = r.json().get("workflow_runs") or []
+                if not runs:
+                    click.echo(f"No workflow runs found for {repo} on branch '{branch}'.")
+                    return
+                run_obj = runs[0]
+                run_id = str(run_obj["id"])
+
+            status = (run_obj.get("status") or "").lower()
+            conclusion = (run_obj.get("conclusion") or "").lower()
+            wf_name = run_obj.get("name") or "workflow"
+            click.echo(f"Run #{run_id} ({wf_name}) — status={status} conclusion={conclusion or 'pending'}")
+
+            if status == "completed" or once:
+                break
+            time.sleep(max(3, interval))
+
+        if (run_obj.get("conclusion") or "").lower() == "success":
+            click.echo(f"CI passed cleanly! ({run_obj.get('html_url', '')})")
+            return
+
+        if (run_obj.get("status") or "").lower() != "completed":
+            click.echo("Run is still in progress (use without --once to keep watching).")
+            return
+
+        jobs_resp = client.get(
+            f"{api_base}/repos/{repo}/actions/runs/{run_id}/jobs",
+            params={"per_page": 100},
+            headers=headers,
+        )
+        if jobs_resp.status_code >= 400:
+            raise click.ClickException(f"Could not fetch jobs ({jobs_resp.status_code}): {jobs_resp.text[:200]}")
+
+        jobs = jobs_resp.json().get("jobs") or []
+        failed_jobs = [j for j in jobs if (j.get("conclusion") or "").lower() in ("failure", "timed_out")]
+        if not failed_jobs:
+            click.echo(f"Run ended with conclusion '{run_obj.get('conclusion')}' and no failed jobs.")
+            return
+
+        cfg, repo_rules = load_repo_config()
+        analyzer = FailureAnalyzer(custom_rules=repo_rules) if repo_rules else FailureAnalyzer()
+
+        for job in failed_jobs[:5]:
+            jname = str(job.get("name") or "ci-job")
+            jid = str(job.get("id") or "")
+            log_resp = client.get(f"{api_base}/repos/{repo}/actions/jobs/{jid}/logs", headers=headers)
+            if log_resp.status_code == 200 and log_resp.text.strip():
+                raw_log = log_resp.text
+            else:
+                failed_steps = [
+                    s.get("name", "step")
+                    for s in (job.get("steps") or [])
+                    if (s.get("conclusion") or "").lower() in ("failure", "timed_out")
+                ]
+                raw_log = (
+                    f"##[error] Job '{jname}' failed in step(s): {', '.join(failed_steps) or 'unknown'} "
+                    f"(HTTP {log_resp.status_code} downloading logs; set GITHUB_TOKEN with actions:read)."
+                )
+
+            if api_url and api_key:
+                ingest_r = client.post(
+                    api_url.rstrip("/") + "/api/v1/failures/ingest",
+                    headers={"X-API-Key": api_key},
+                    json={
+                        "raw_log": raw_log,
+                        "repo_name": repo,
+                        "provider": "github_actions",
+                        "run_id": run_id,
+                        "job_id": jid,
+                        "job_name": jname,
+                        "branch": branch,
+                        "commit_sha": run_obj.get("head_sha") or "",
+                        "run_url": job.get("html_url") or run_obj.get("html_url") or "",
+                        "persist": True,
+                    },
+                )
+                if ingest_r.status_code in (200, 201):
+                    analysis = ingest_r.json()["analysis"]
+                else:
+                    rep = analyzer.analyze(raw_log, job_name=jname, provider="github_actions")
+                    rep.metadata["repo_name"] = repo
+                    analysis = rep.to_dict()
+            else:
+                rep = analyzer.analyze(raw_log, job_name=jname, provider="github_actions")
+                rep.metadata["repo_name"] = repo
+                analysis = rep.to_dict()
+
+            _echo_triage_report(jname, analysis, show_ai_prompt=ai_prompt)
 
 
 @cli.command()
@@ -139,7 +332,7 @@ def server(host: str, port: int, reload: bool) -> None:
 @cli.command("init-action")
 @click.option("--output", default=".github/workflows/failradar.yml", help="Workflow file path to create.")
 def init_action(output: str) -> None:
-    """Generate a starter GitHub Actions workflow integrating FailRadar."""
+    """Generate a zero-config GitHub Actions workflow integrating FailRadar."""
     workflow = """name: CI with FailRadar Triage
 
 on:
@@ -149,6 +342,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pull-requests: write
 
 jobs:
@@ -156,25 +350,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run Tests (capture log)
-        id: tests
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          pytest -q 2>&1 | tee ci-build.log
+      - name: Run Tests
+        run: pytest -q
 
+  failradar-triage:
+    needs: [test]
+    if: failure()
+    runs-on: ubuntu-latest
+    steps:
       - name: FailRadar Failure Triage
-        if: steps.tests.outcome == 'failure'
-        uses: ./action
+        uses: amanverma420/failradar@main
         with:
-          log-file: ci-build.log
           api-url: ${{ vars.FAILRADAR_API_URL }}
           api-key: ${{ secrets.FAILRADAR_API_KEY }}
           post-pr-comment: "true"
-
-      - name: Preserve Failure Exit Status
-        if: steps.tests.outcome == 'failure'
-        run: exit 1
 """
     target = Path(output)
     target.parent.mkdir(parents=True, exist_ok=True)

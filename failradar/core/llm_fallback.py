@@ -14,9 +14,6 @@ import json
 import re
 from typing import Any
 
-import httpx
-
-from failradar.config import get_settings
 from failradar.core.models import AnalysisReport, FailureCategory
 
 SECRET_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -108,6 +105,8 @@ async def enrich_unknown_with_llm(report: AnalysisReport, raw_log: str) -> Analy
     if report.category != FailureCategory.UNKNOWN:
         return report
 
+    from failradar.config import get_settings
+
     settings = get_settings()
     provider = settings.llm_provider.strip().lower()
     api_key = settings.llm_api_key.strip()
@@ -142,6 +141,8 @@ async def _call_llm_provider(
     base_url: str,
     user_prompt: str,
 ) -> str:
+    import httpx
+
     async with httpx.AsyncClient(timeout=20.0) as client:
         if provider in ("openai", "openai_compatible"):
             url = (base_url or "https://api.openai.com/v1").rstrip("/") + "/chat/completions"

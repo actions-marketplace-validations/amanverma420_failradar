@@ -814,10 +814,39 @@ code, .mono { font-family: var(--mono); }
 .timeline-item.is-err::before { background: var(--terracotta); }
 .saved-filters-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; align-items: center; }
 .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.onboarding-card { margin-bottom: 16px; border-color: var(--pine); }
+.onboarding-steps { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.onboarding-step {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--surface-tint);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.onboarding-step.is-done { opacity: 0.78; }
+.onboarding-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  display: inline-grid;
+  place-items: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.onboarding-step.is-done .onboarding-check {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: #ffffff;
+}
 .mobile-nav-btn { display: none; }
 
 @media (max-width: 980px) {
-  .hero, .workflow-inner, .sandbox-grid, .two-col, .roi-card, .pricing-grid, .kpi-grid, .compare-grid { grid-template-columns: 1fr; }
+  .hero, .workflow-inner, .sandbox-grid, .two-col, .roi-card, .pricing-grid, .kpi-grid, .compare-grid, .onboarding-steps { grid-template-columns: 1fr; }
   .workflow-col:first-child { border-right: none; border-bottom: 1px solid var(--border); }
   .plan-card.enterprise-wide { flex-direction: column; align-items: stretch; }
   .enterprise-wide .plan-features { grid-template-columns: 1fr; }

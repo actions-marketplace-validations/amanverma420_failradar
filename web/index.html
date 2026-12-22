@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=13" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
   <script>
     (function(){
       var t = localStorage.getItem("failradar_theme");
@@ -93,18 +93,18 @@
             <span class="muted tiny mono">offline</span>
           </div>
           <div class="pr-log-mini">$ pip install failradar
-$ failradar analyze build.log --format markdown
-$ failradar analyze build.log --strict-exit</div>
+$ failradar watch
+$ failradar analyze build.log --ai-prompt</div>
           <div class="pr-comment-head" style="margin-top:14px">
-            <span class="pr-bot-name">2. Connect GitHub Actions</span>
+            <span class="pr-bot-name">2. Zero-config GitHub Action (auto-fetches logs)</span>
             <span class="muted tiny mono">.github/workflows/ci.yml</span>
           </div>
           <div class="pr-log-mini">- name: Triage CI failure
   if: failure()
-  uses: amanverma420/failradar/action@main
+  uses: amanverma420/failradar@main
   with:
-    api-key: ${{ secrets.FAILRADAR_API_KEY }}
-    log-file: build.log</div>
+    api-url: https://failradar-saas.onrender.com
+    api-key: ${{ secrets.FAILRADAR_API_KEY }}</div>
           <div class="pr-action-note">
             <strong>Zero lock-in:</strong> Run completely offline via CLI or connect webhooks for GitHub Actions, GitLab CI, Jenkins, CircleCI, and Azure DevOps.
           </div>
@@ -373,6 +373,8 @@ $ failradar analyze build.log --strict-exit</div>
             <button class="btn btn-primary" onclick="switchTab('analyzer')">+ Ingest CI Log</button>
           </div>
         </div>
+
+        <div id="onboarding-card" class="card onboarding-card hidden"></div>
 
         <div class="kpi-grid">
           <div class="kpi-card">
@@ -692,17 +694,33 @@ $ failradar analyze build.log --strict-exit</div>
           </div>
         </div>
 
+        <div class="card mb-12">
+          <div class="card-header">
+            <div>
+              <h3>Hosted GitHub App (Zero-YAML 1-Click Install)</h3>
+              <p class="tiny muted">Install once on your GitHub org — FailRadar automatically fetches failed job logs, posts PR comments with AI Fix Prompts, and creates native Check Runs.</p>
+            </div>
+            <div id="github-app-actions" style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-pine btn-sm" onclick="launchGithubAppManifest()">1-Click Create GitHub App →</button>
+            </div>
+          </div>
+          <div id="github-app-installations-list" class="stack"></div>
+        </div>
+
         <div class="two-col">
           <div class="card">
             <div class="card-header">
               <h3>Inbound Webhook Endpoints</h3>
-              <button class="btn btn-pine btn-sm" onclick="launchGithubAppManifest()">1-Click Create GitHub App →</button>
+              <span class="badge badge-slate">8 CI Providers</span>
             </div>
             <div id="webhook-instructions" class="stack"></div>
           </div>
 
           <div class="card">
-            <div class="card-header"><h3>GitHub Action Workflow Snippet</h3></div>
+            <div class="card-header">
+              <h3>Zero-Config GitHub Action</h3>
+              <button class="btn btn-ghost btn-sm" onclick="navigator.clipboard.writeText(document.getElementById('gha-snippet').textContent);toast('Copied workflow snippet!','success')">Copy YAML</button>
+            </div>
             <pre id="gha-snippet" class="code-block"></pre>
           </div>
         </div>
@@ -728,7 +746,10 @@ $ failradar analyze build.log --strict-exit</div>
           </div>
 
           <div class="card">
-            <div class="card-header"><h3>Slack &amp; Webhook Alert Rules</h3></div>
+            <div class="card-header">
+              <h3>Slack &amp; Webhook Alert Rules</h3>
+              <button class="btn btn-secondary btn-sm" onclick="sendRoiDigestNow(7)">Send Weekly Digest Now</button>
+            </div>
             <div class="stack">
               <div class="form-row">
                 <input id="alert-name" class="input" placeholder="Alert rule name" />
@@ -873,6 +894,6 @@ $ failradar analyze build.log --strict-exit</div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=14"></script>
 </body>
 </html>
